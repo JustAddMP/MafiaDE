@@ -868,7 +868,7 @@ void DriveCommands(Shared& sh, net::PlayerId id, Remote& rem, const PlayerState&
             vc.error = std::sqrt(ex * ex + ey * ey + ez * ez);
         }
     } else {
-        cc = rem.car.Update(vi);
+        cc = rem.car.Update(vi, s.gear < 0);
         vc = cc.vc;
         rem.giveSpeed = cc.giveSpeed;
     }
@@ -1220,7 +1220,10 @@ bool ParseSample(const std::string& line, PlayerState& s, LocalExtras& ex) {
 void UpdateLocalMotion(PlayerState& s, double now) {
     if (_havePrev) {
         const float dt = static_cast<float>(now - _prevSampleT);
-        if (dt > 1e-4f && dt < 0.5f) {
+        const float dx = s.pos[0] - _prevPos[0], dy = s.pos[1] - _prevPos[1], dz = s.pos[2] - _prevPos[2];
+        if (dt >= 0.5f || dx * dx + dy * dy + dz * dz > 25.f) {
+            for (float& v : _smoothVel) v = 0;
+        } else if (dt > 1e-4f) {
             for (int k = 0; k < 3; ++k) {
                 const float v = (s.pos[k] - _prevPos[k]) / dt;
                 _smoothVel[k] += (v - _smoothVel[k]) * 0.3f;
@@ -1899,7 +1902,33 @@ void MainTick(lua_State* L, float dt) {
             std::string line;
             while (std::getline(in, line)) {
                 if (line.rfind("WS ", 0) == 0) {  // world state, also offline
-                    sh.inWorld = line.size() > 3 && line[3] == '1';
+                    const bool loaded = line.size() > 3 && line[3] == '1';
+                    if (sh.inWorld != loaded) {
+                        sh.pupReports.clear();
+                        sh.carReports.clear();
+                        for (auto& entry : sh.remotes) {
+                            Remote& rem = entry.second;
+                            rem.foot.Reset();
+                            rem.car.Reset();
+                            rem.catchup.Reset();
+                            rem.fast.Reset();
+                            rem.haveCpos = rem.frozen = false;
+                            if (!loaded || now - rem.lastRecv > 0.5) {
+                                rem.snaps.clear();
+                                rem.track.Reset();
+                                rem.haveOffset = false;
+                            }
+                        }
+                        if (!loaded) {
+                            sh.localValid = false;
+                            _havePrev = false;
+                            for (float& v : _smoothVel) v = 0;
+                            _travDetect.Reset();
+                            _water.Reset();
+                        }
+                    }
+                    sh.inWorld = loaded;
+                    core::trace::Line("WLD", "active=%d", loaded ? 1 : 0);
                     sh.saveId = line.size() > 5 ? line.substr(5) : std::string();
                     sh.worldAt = now;
                     continue;

@@ -347,3 +347,15 @@ reports the newest fresh sample available to its motion controller.
 `sync_compare.py` reports wait + age + script for matched samples and queue + script
 for the local portion. The controller may interpolate older poses. Neither measure
 includes GPU presentation, physical display delay or the time for AI to finish a move.
+
+## World and seat coverage
+
+`WLD active=1` means the local player is in a loaded world. The game records a
+change immediately and repeats the state every half second. The visibility check
+counts missing puppets while in-world, including spawn delays. It reports the
+unfiltered share and time outside a world separately when they differ. Older
+traces use world entry and the map marker removal reason "our world goes".
+Without evidence of an unload a gap remains part of the visibility check.
+
+`seat.bike_fallbacks` fails on a reported perch even when the ejection happened
+before the steady riding interval. A later physical mount does not erase it.

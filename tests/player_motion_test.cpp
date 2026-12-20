@@ -798,6 +798,17 @@ void TestCar() {
                     Pct(r.err, 50), r.speedFixes, r.blocks);
     }
     // the preset: a copy inside 0.5 m and turned less than 3 degrees is left alone (no SetPos, no SetRot)
+    CarDriver backing;
+    VehicleInput rev;
+    rev.haveCopy = true;
+    rev.dt = static_cast<float>(kDt);
+    rev.targetVel = rev.copyVel = {0, -2.2f, 0};
+    rev.target = {0, -0.6f, 0};
+    const auto behind = backing.Update(rev, true);
+    Check(!behind.skid && behind.vc.vel.y < -2.2f, "reverse: accelerate toward a target behind the copy");
+    rev.target.y = 0.6f;
+    Check(backing.Update(rev, true).vc.vel.y > -2.2f, "reverse: slow down after passing the driver");
+
     CarDriver d;
     VehicleInput in;
     in.haveCopy = true;

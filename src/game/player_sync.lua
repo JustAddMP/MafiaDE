@@ -5909,9 +5909,10 @@ end
 
 -- Twice a second: are we in a loaded world, and which save (the lobby's "playing" state and mode).
 function M.WorldState()
-  if M.now - (M.wsT or -10) < 0.5 then return end
-  M.wsT = M.now
   local p = M.Player()
+  local loaded = not not p
+  if loaded == M.worldReported and M.now - (M.wsT or -10) < 0.5 then return end
+  M.worldReported, M.wsT = loaded, M.now
   M.events[#M.events + 1] = "WS " .. (p and "1 " or "0 ") .. tostring(game.game:GetLoadedSaveId() or "-")
 end
 
@@ -5921,6 +5922,17 @@ function M.Update(dt, cmds)
   local player = M.Player()
   if player and not M.inWorldAt then
     M.inWorldAt = M.now
+    -- Requeue destroyed humans before the spawn pass. Drop all references
+    -- to seats and fallback animations owned by the previous world.
+    for _, pp in pairs(M.pup) do
+      if pp.st == "alive" and not valid(pp.so) then
+        pp.perch, pp.bikeRec, pp.previousBody = nil, nil, nil
+        M.ResetSeat(pp, nil, nil)
+        M.ScriptForget(pp)
+        pp.so, pp.st, pp.retryT = nil, "queued", nil
+        pp.firstT, pp.tx, pp.ty, pp.tz = M.now, nil, nil, nil
+      end
+    end
     M.grave = {}  -- a new world: the old one's entities are gone
     M.leftCopies = {}
     log("local player in world")

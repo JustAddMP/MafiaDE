@@ -66,6 +66,7 @@ TARGETS = {
     "foot.dz_p95": ("<=", 0.5, "puppet height vs the player's on foot, p95 (m; a puppet under the floor)"),
     "car.p95": ("<=", 1.0, "car copy vs the driver's car, p95 (m)"),
     "seat.flips_per_min": ("<=", 0, "puppet off its seat and back while its player sits on steadily (PR ejects), per minute in a vehicle"),
+    "seat.bike_fallbacks": ("<=", 0, "bike saddle fallbacks observed by seat samples or events"),
     "car.pinned": ("<=", 10.0, "car copy pinned (% of samples)"),
     "car.speed_ratio": ("between", (0.9, 1.1), "copy speed / driver's speed, median"),
     "traffic.true_p95": ("<=", 1.5, "traffic copy vs the host's car at the same moment, p95 (m)"),
@@ -353,13 +354,31 @@ def own_positions(tr):
     return Series([(t, vec(f.get("p"))) for t, f in tr.records["TX"]], gap=1.0)
 
 
-def first_in_world(tr):
-    """Trace time of the game's first "local player in world" (its world loaded), None if never: before it no puppet
-    can be shown on it (a guest still on his loading screen while the host's states already come in)."""
-    for t, s in tr.logs:
-        if "local player in world" in s:
-            return t
-    return None
+def loaded_bins(tr, bins):
+    """Keep half-second bins during playable worlds, including puppet spawn delays."""
+    events = [(t, f["active"] == "1") for t, f in tr.records.get("WLD", [])
+              if f.get("active") in ("0", "1")]
+    if not events:
+        # Older builds logged entry, and removal of a map marker on world unload.
+        # Without positive unload evidence a missing puppet remains a failure.
+        for t, msg in tr.logs:
+            if "local player in world" in msg:
+                events.append((t, True))
+            elif "map marker" in msg and "removed (our world goes)" in msg:
+                events.append((t, False))
+    if not events:
+        return bins
+    # A partial capture starting with an unload was already running. A new
+    # capture starting in a world may precede the first periodic WLD by 0.5 s.
+    active = not events[0][1] or bool(tr.records.get("WLD"))
+    kept, i = [], 0
+    for b in bins:
+        while i < len(events) and int(events[i][0] * 2) <= b:
+            active = events[i][1]
+            i += 1
+        if active:
+            kept.append(b)
+    return kept
 
 
 def compare(sender, receiver, args, worst):
@@ -563,17 +582,19 @@ def compare(sender, receiver, args, worst):
         if since is not None:
             paused.update(range(int(since * 2) - 1, int(rx[-1][0] * 2) + 3))
         bins = sorted(set(int(t * 2) for t, _ in rx) - paused)
-        # ... and the receiver's loading screen before his first world (his states came in already; no puppet can be)
-        w0 = first_in_world(receiver)
-        loading = len([b for b in bins if w0 is not None and b < int(w0 * 2)])
-        if loading:
-            bins = [b for b in bins if b >= int(w0 * 2)]
-        ok = sum(1 for b in bins if b in have or b - 1 in have or b + 1 in have)
-        share = 100.0 * ok / max(1, len(bins))
-        left = (" (left out: %.1f s before %s's world loaded)" % (loading / 2.0, receiver.name)) if loading else ""
-        print("    shown: his puppet (or the car copy he sits in) there in %.1f %% of %.0f s with his states "
-              "arriving%s" % (share, len(bins) / 2.0, left))
-        record("foot.shown", share, who)
+        world = loaded_bins(receiver, bins)
+        def shown(b):
+            return b in have or b - 1 in have or b + 1 in have
+        if len(world) != len(bins):
+            print("    visibility including unloaded worlds: %.1f %% (%.1f s outside a world)" %
+                  (100.0 * sum(map(shown, bins)) / len(bins), (len(bins) - len(world)) / 2))
+        if world:
+            share = 100.0 * sum(map(shown, world)) / len(world)
+            print("    shown: puppet or occupied vehicle present in %.1f %% of %.1f s in world" %
+                  (share, len(world) / 2))
+            record("foot.shown", share, who)
+        else:
+            print("    shown: no in-world coverage")
     spawns = [(t, s) for t, s in receiver.logs if ("puppet %d spawned" % sid) in s]
     gone = [t for t, s in receiver.logs if ("puppet %d is gone" % sid) in s]
     # (and his being downed: the puppet dies with him and is spawned again when he is back, player_sync.lua)
@@ -774,6 +795,8 @@ def seat_flips(pr, who, events=()):
         kind = "bike" if any(f.get("bike") == "1" for _, _, f in rows) else "car"
         start, end = rows[0][0], rows[-1][0]
         counts[kind] += 1
+        if kind == "bike" and any(f.get("perch") == "1" for _, _, f in rows):
+            counts["fallbacks"] += 1
         counts["front"] += kind == "car" and seat == "1"
         if rows[-1][2].get("wrong") == "1":
             counts["stale"] += 1
@@ -825,6 +848,8 @@ def seat_flips(pr, who, events=()):
         print("    %d rows lack complete physical-seat telemetry" % incomplete)
     if counts["steady"] > 0 and not missing:
         record("seat.flips_per_min", 60 * counts["flips"] / counts["steady"], who)
+    if counts["bike"] or counts["perch_events"]:
+        record("seat.bike_fallbacks", max(counts["fallbacks"], counts["perch_events"]), who)
 
 
 def coverage(scenario, profile, traces):

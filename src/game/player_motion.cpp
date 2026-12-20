@@ -293,7 +293,7 @@ void CarDriver::Reset() {
     blockT_ = -1;
 }
 
-CarCommand CarDriver::Update(const motion::VehicleInput& in) {
+CarCommand CarDriver::Update(const motion::VehicleInput& in, bool reverse) {
     using Fix = motion::VehicleCommand::Fix;
     CarCommand o;
     o.vc = veh_.Update(in);
@@ -319,11 +319,11 @@ CarCommand CarDriver::Update(const motion::VehicleInput& in) {
     const float tsp = Len2(in.targetVel.x, in.targetVel.y);
     if (tsp > f_.skidSpeed && CarForward(in.targetRot, fwd)) {
         const float c = (in.targetVel.x * fwd[0] + in.targetVel.y * fwd[1]) / tsp;
-        skid_ = c < std::cos(f_.skidDeg * 3.14159265f / 180);
+        skid_ = (reverse ? -c : c) < std::cos(f_.skidDeg * 3.14159265f / 180);
     }
     // Ease into tighter tracking at driving speed. Keep the rest dead zone
     // for stationary cars and the first frames after a seat or physics reset.
-    const float threshold = movingS_ > 0 ? f_.blockSpeed : 3.f;
+    const float threshold = reverse ? 0.75f : (movingS_ > 0 ? f_.blockSpeed : 3.f);
     movingS_ = tsp >= threshold && dt < 0.1f ? std::min(0.2f, movingS_ + dt) : 0;
     const float weight = std::clamp((movingS_ - 0.05f) / 0.15f, 0.f, 1.f);
     auto ct = ct_;
@@ -376,7 +376,9 @@ CarCommand CarDriver::Update(const motion::VehicleInput& in) {
     if (CarForward(in.copyRot, cf)) {
         const float along = (in.target.x - in.copy.x) * cf[0] + (in.target.y - in.copy.y) * cf[1];
         const float corr = std::clamp(along * vt_.velGain, -vt_.maxVelCorr, vt_.maxVelCorr);
-        const float speed = std::max(0.0f, tv + corr);
+        // Lua applies the gear sign after taking the magnitude. In reverse a target
+        // behind the copy needs more speed, not less.
+        const float speed = std::max(0.0f, tv + (reverse ? -corr : corr));
         if (tv > 0.1f) {
             const float k = speed / tv;
             o.vc.vel = {in.targetVel.x * k, in.targetVel.y * k, in.targetVel.z * k};

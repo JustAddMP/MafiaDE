@@ -122,6 +122,7 @@ public:
     void Applied(const motion::LocomotionCommand& c);
     void Reset() {
         loco_.Reset();
+        offSpotS_ = 0;
         haveLast_ = false;
         issuedMult_ = -1;
     }
@@ -200,7 +201,7 @@ class CarDriver {
 public:
     explicit CarDriver(const motion::VehicleTuning& v = {}, const CarFixTuning& f = {},
                        const net::correction::Tuning& c = CarPreset());
-    CarCommand Update(const motion::VehicleInput& in);
+    CarCommand Update(const motion::VehicleInput& in, bool reverse = false);
     void Reset();  // another car / no longer driven
     const motion::VehicleController& Veh() const { return veh_; }
     int Pins() const { return veh_.Pins(); }

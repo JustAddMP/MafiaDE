@@ -79,6 +79,22 @@ class Coverage(unittest.TestCase):
         self.assertEqual(self.ride(range(10), missing=True)["missing"], 10)
         self.assertFalse(sync.METRICS)
 
+    def test_world_reload_visibility(self):
+        bins = list(range(12))
+        tr = SimpleNamespace(records={}, logs=[])
+        self.assertEqual(sync.loaded_bins(tr, bins), bins)
+        tr.logs = [(1, "local player in world"), (3, "map marker 25 removed (our world goes)"),
+                   (4, "local player in world")]
+        self.assertEqual(sync.loaded_bins(tr, bins), [2, 3, 4, 5, 8, 9, 10, 11])
+        tr.records = {"WLD": [(0, {"active": "0"}), (1, {"active": "1"}),
+                              (2, {"active": "0"}), (4, {"active": "1"})]}
+        self.assertEqual(sync.loaded_bins(tr, bins), [2, 3, 8, 9, 10, 11])
+        tr.records = {"WLD": [(0, {"active": "0"})]}
+        self.assertEqual(sync.loaded_bins(tr, bins), [])
+        tr.logs = [(3, "map marker 25 removed (our world goes)")]
+        tr.records = {}
+        self.assertEqual(sync.loaded_bins(tr, bins), bins[:6])
+
     def test_pipeline(self):
         tx = {23: (10, {"wait": "2"})}
         f = dict(sT="23", age="12", queue="3", script="4")
@@ -133,6 +149,7 @@ class Coverage(unittest.TestCase):
         counts = sync.RIDES["test"]
         self.assertEqual((counts["perch"], counts["bike_confirmed"], counts["unconfirmed"]), (8, 0, 1))
         self.assertEqual((counts["off_events"], counts["perch_events"]), (1, 1))
+        self.assertTrue(any(m[0] == "seat.bike_fallbacks" and m[1] == 1 for m in sync.METRICS))
 
     def test_wrong_car_and_hidden_time(self):
         with redirect_stdout(StringIO()):
@@ -140,6 +157,39 @@ class Coverage(unittest.TestCase):
                              perch="0", hid="1", wrong="1")) for t in range(6)], "test")
         counts = sync.RIDES["test"]
         self.assertEqual((counts["wrong"], counts["hid"], counts["stale"]), (5, 5, 1))
+
+
+class WorldReload(unittest.TestCase):
+    def test_invalid_puppet_and_immediate_world_changes(self):
+        from lupa.lua51 import LuaRuntime
+        source = (root / "src/game/player_sync.lua").read_text(encoding="utf8")
+        chunk = source[source.index("function M.WorldState()"):source.index("  local enter, aimInput, active, host")]
+        LuaRuntime().execute("""
+        local player = nil
+        function valid(so) return so and so.ok end
+        function log() end
+        game={game={GetLoadedSaveId=function() return "test" end}}
+        M={now=0, Player=function() return player end, CarsNewWorld=function() end,
+           ScriptForget=function(pp) pp.forgot=true end, ResetSeat=function(pp) pp.seated=false end}
+        local stale={st="alive",so={},seated=true,perch={},tx=123}
+        local live={st="alive",so={ok=true},tx=321}
+        M.pup={stale,live}
+        """ + chunk + """
+          M.WorldState()
+        end
+        M.Update(0.01,"")
+        assert(M.events[1]=="WS 0 test")
+        player={}
+        M.Update(0.01,"")
+        assert(M.events[1]=="WS 1 test")
+        assert(stale.st=="queued" and stale.forgot and not stale.tx and not stale.perch and not stale.seated)
+        assert(live.st=="alive" and live.tx==321)
+        M.Update(0.01,"")
+        assert(#M.events==0)
+        player=nil
+        M.Update(0.01,"")
+        assert(M.events[1]=="WS 0 test")
+        """)
 
 
 class ImpactTiming(unittest.TestCase):
