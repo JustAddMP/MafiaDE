@@ -128,8 +128,10 @@ would change aslot\save*.sav on purpose).
 ## Seat recovery checks
 
 The short run uses `compare.ps1 -Require foot` (the default). For a two-way driving run include
-`run_more.ps1` and use `compare.ps1 -Require drive`. For the longer release run follow
-[the validation sequence](../../docs/sync-validation.md). Use a fresh MC_ONEPC_WORK for each profile.
+`run_more.ps1` and use `compare.ps1 -Require drive`. For the longer release run use
+`run_more.ps1 -Steps drive,ride,leashcar,down` after `run_test.ps1`, then `run_seats.ps1`.
+After `run_stop.ps1`, run `compare.ps1 -Require release` with the matching profile.
+Use a fresh MC_ONEPC_WORK for each profile.
 `run_seats.ps1` expects both games already in a test Free Ride, on foot, and uses the keyboard.
 It never starts a game. A failed probe ends the scenario. Always finish with run_stop.ps1.
 
