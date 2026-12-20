@@ -687,6 +687,10 @@ def compare(sender, receiver, args, worst):
                   and num(f.get("from")) == sid and f.get("held") != "1" and in_session(t)]
     starts = [t for t, f in receiver.records["JN"] if f.get("ev") == "begin" and in_session(t)]
     if player_lat:
+        # The aggregate LAT table also contains other peers and earlier guest sessions.
+        applied = [num(f["apply"]) for _, f in player_lat if num(f.get("apply")) is not None]
+        if stamps and applied:
+            record("lat.player.p95", pct(applied, 95), "on %s" % receiver.role)
         starts.append(player_lat[0][0])
         for early in (True, False):
             bucket = [f for t, f in player_lat if any(0 <= t - t0 < 10 for t0 in starts) == early]
@@ -714,43 +718,56 @@ def compare(sender, receiver, args, worst):
 
 def seat_flips(pr, who, events=()):
     """Split PR rows on seat changes and trace gaps. Keep short rides in entry statistics."""
-    stays, cur = [], None
+    stays, cur, last_target = [], None, None
     missing = 0
     incomplete = 0
     for t, f in pr:
         key = (f.get("veh"), f.get("seat"))
-        if key[0] in ("nil", "-", None) or key[1] == "9":
-            cur = None
+        if key[0] in ("nil", "-") or key[1] == "9":
+            cur, last_target = None, None
             continue
         if any(f.get(k) not in ("0", "1") for k in ("seated", "bike", "perch", "hid", "wrong")):
             incomplete += 1
         e = num(f.get("ejects"))
-        if e is None or not math.isfinite(e) or e < 0 or not e.is_integer() or key[1] is None:
+        if e is None or not math.isfinite(e) or e < 0 or not e.is_integer() or not key[0] or key[1] not in ("0", "1", "2", "3"):
             missing += 1
             cur = None
             continue
         if not cur or cur[0] != key or not 0 <= t - cur[1][-1][0] <= 1 or e < cur[1][-1][1]:
-            cur = (key, [])
+            # A break in PR sampling resets duration but is not evidence of a new entry.
+            cur = (key, [], key != last_target)
+            last_target = key
             stays.append(cur)
         cur[1].append((t, int(e), f))
 
     counts = Counter()
     delays = []
-    for (veh, seat), rows in stays:
+    for (veh, seat), rows, new_entry in stays:
         kind = "bike" if any(f.get("bike") == "1" for _, _, f in rows) else "car"
         start, end = rows[0][0], rows[-1][0]
         counts[kind] += 1
         counts["front"] += kind == "car" and seat == "1"
         if rows[-1][2].get("wrong") == "1":
             counts["stale"] += 1
-        counts["longest_" + kind] = max(counts["longest_" + kind], end - start)
         counts["steady"] += max(0, end - start - 4)
-        confirmed = next((t for t, _, f in rows if f.get("seated") == "1" and
-                          f.get("perch") != "1" and (kind == "bike" or f.get("sown") == "ours")), None)
-        if confirmed is not None:
-            delays.append(confirmed - start)
-            counts["front_confirmed"] += kind == "car" and seat == "1"
-            counts["bike_confirmed"] += kind == "bike"
+        confirmed = None
+        visible_since = None
+        for t, _, f in rows:
+            attached = (f.get("seated") == "1" and f.get("perch") != "1" and f.get("wrong") != "1"
+                        and (f.get("bike") == "1" if kind == "bike" else f.get("sown") == "ours"))
+            if not attached or f.get("hid") == "1":
+                visible_since = None
+                continue
+            if confirmed is None:
+                confirmed = t
+                delays.append(t - start)
+                counts["front_confirmed"] += new_entry and kind == "car" and seat == "1"
+                counts["bike_confirmed"] += new_entry and kind == "bike"
+            if visible_since is None:
+                visible_since = t
+            counts["longest_" + kind] = max(counts["longest_" + kind], t - visible_since)
+            if kind == "car" and seat == "0":
+                counts["driver_hold"] = max(counts["driver_hold"], t - visible_since)
         counts["unconfirmed"] += confirmed is None
         counts["early_failure"] += any(e > 0 for t, e, _ in rows if t <= start + 2)
         counts["ejections"] += rows[-1][1]
@@ -819,7 +836,7 @@ def coverage(scenario, profile, traces):
                     gaps.append("%s %s %.2f < %s" % (who, name, stats[name], minimum))
     if scenario == "seated-rejoin":
         seat = RIDES.get("host on guest", Counter())
-        if seat["steady"] < 5 or not seat["car"] or seat["missing"] or seat["incomplete"]:
+        if seat["driver_hold"] < 5 or seat["missing"] or seat["incomplete"]:
             gaps.append("host seat after rejoin")
         if not any(m == "join.complete_s" for m, _ in required):
             gaps.append("completed guest join")
@@ -1875,8 +1892,6 @@ def latency(traces):
                                                      "hand-off p50/p95"))
         for sys_name in sorted(by, key=lambda s: -pct(by[s][0], 50)):
             ap, ag, ha = by[sys_name]
-            if sys_name == "player":
-                record("lat.player.p95", pct(ap, 95), "on %s" % tr.role)
             print("    %-14s %7d %6.1f ms %6.1f ms %6.1f ms   %6.1f / %6.1f ms        %5.1f / %5.1f ms" % (
                 sys_name, len(ap), pct(ap, 50), pct(ap, 95), max(ap), pct(ag, 50), pct(ag, 95), pct(ha, 50),
                 pct(ha, 95)))

@@ -22,7 +22,7 @@ class Coverage(unittest.TestCase):
 
     def ride(self, times, change=999, missing=False):
         rows = [(t, dict(veh="A", seat="1", seated="1", sown="ours",
-                         ejects=None if missing else str(int(t >= change)))) for t in times]
+                         bike="0", hid="0", wrong="0", perch="0", ejects=None if missing else str(int(t >= change)))) for t in times]
         with redirect_stdout(StringIO()):
             sync.seat_flips(rows, "host on guest")
         return sync.RIDES["host on guest"]
@@ -56,6 +56,24 @@ class Coverage(unittest.TestCase):
     def test_interrupted(self):
         self.assertEqual(self.ride([0, 1, 2, 40, 41, 42])["steady"], 0)
         self.assertFalse(sync.METRICS)
+
+    def test_trace_gaps_do_not_create_entries(self):
+        self.ride([0, 1, 8, 9, 20, 21])
+        self.assertEqual(sync.RIDES["host on guest"]["front_confirmed"], 1)
+        self.assertEqual(sync.RIDES["host on guest"]["longest_car"], 1)
+
+    def test_hold_requires_contiguous_visible_attachment(self):
+        rows = [(t, dict(veh="A", seat="0", seated="1", sown="ours", ejects="0",
+                         bike="0", hid=str(int(t == 60)), wrong="0", perch="0")) for t in range(121)]
+        with redirect_stdout(StringIO()):
+            sync.seat_flips(rows, "host on guest")
+        self.assertEqual(sync.RIDES["host on guest"]["longest_car"], 59)
+        self.assertEqual(sync.RIDES["host on guest"]["driver_hold"], 59)
+
+    def test_rejoin_needs_driver(self):
+        self.ride(range(12))
+        sync.record("join.complete_s", 2)
+        self.assertIn("host seat after rejoin", sync.coverage("seated-rejoin", "default", self.traces))
 
     def test_missing(self):
         self.assertEqual(self.ride(range(10), missing=True)["missing"], 10)
