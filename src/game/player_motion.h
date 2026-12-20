@@ -177,10 +177,8 @@ struct CarFixTuning {
     float blockTime = 0.5f;      // s
 };
 
-// The correction preset for a player's car copy: core's ForCar (nothing inside 0.5 m, snap from 4 m) with a blend
-// of gain 5 / s at most 50 % of his speed (ForCar: 3 / s, 30 %): a copy whose steering acts ~0.15 s late drifts wide
-// in every turn, and 30 % left it 1.1-1.2 m off at p95 in the simulation (tests/player_motion_test.cpp). UNVERIFIED in
-// game how visible the sideways slide is.
+// Start with a 0.5 m dead zone, then ease toward 3 cm at driving speed.
+// The blend stays speed-limited. Returning to a crawl restores the rest preset.
 net::correction::Tuning CarPreset();
 
 // The forward direction (ground plane, unit) of a car with rotation q (x y z w) as Mafia DE reports it: the car
@@ -216,6 +214,7 @@ private:
     net::correction::Corrector fix_;
     net::correction::Tuning ct_;  // the preset (ForCar)
     CarFixTuning f_;
+    float movingS_ = 0;
     float sinceSpeed_ = 1e9f;
     uint32_t speedFixes_ = 0;
     bool skid_ = false, wasSkid_ = false;

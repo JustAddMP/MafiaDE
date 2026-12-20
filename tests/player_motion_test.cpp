@@ -599,6 +599,22 @@ void TestRest() {
 }
 
 // ---- PlayerTrack ------------------------------------------------------------------------------------------------
+void TestAcceleration() {
+    PlayerTrack tr;
+    tr.SetOneWay(0.05);
+    const float q[4] = {0, 0, 0, 1};
+    for (int i = 0; i <= 60; ++i) {
+        const double t = i / 60.0;
+        tr.Observe(t, t + 0.05);
+        const Vec3 pos{float(5*t + 2*t*t), 0, 0}, vel{float(5 + 4*t), 0, 0};
+        tr.PushFoot(t, pos, vel);
+        tr.PushCar(t, 1, pos, vel, q);
+        tr.Update(t + 0.05);
+    }
+    for (const auto& o : {tr.Foot(1.05), tr.Car(1.05)})
+        Check(o.valid && std::abs(o.pos.x - 7.455f) < 0.001f, "accelerating target within 1 mm at 50 ms lead");
+}
+
 void TestTrack() {
     PlayerTrack tr;
     const float q[4] = {0, 0, 0, 1};
@@ -769,7 +785,7 @@ void TestCar() {
         CarRun r;
         RunCar(car, v.power, v.lag, 99, r);
         const std::string n = std::string("car (") + v.name + "): ";
-        Check(Pct(r.err, 95) <= 1.0, (n + "car.p95 <= 1.0 m").c_str(), Fmt("%.2f m", Pct(r.err, 95)));
+        Check(Pct(r.err, 95) <= 0.25, (n + "car.p95 <= 0.25 m").c_str(), Fmt("%.2f m", Pct(r.err, 95)));
         Check(r.pinned <= r.samples * 0.10, (n + "car.pinned <= 10 %").c_str(),
               Fmt("%.1f %% (%d pins)", 100.0 * r.pinned / std::max(1, r.samples), r.pins));
         const double med = Pct(r.ratio, 50);
@@ -927,6 +943,7 @@ void TestCarCrash() {
 
 
 int main() {
+    TestAcceleration();
     TestTrack();
     TestRest();
     TestFoot();

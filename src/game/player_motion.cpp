@@ -77,14 +77,37 @@ void PlayerTrack::SetOneWay(double s) { oneWay_ = std::clamp(s, 0.0, 0.15); }
 
 double PlayerTrack::Lead() const { return std::max(0.0, stream_.Delay()) + oneWay_; }
 
+namespace {
+// Integrate a short stretch of measured acceleration including lateral turns.
+// Work from the samples bracketing the render time, never a future car or step.
+replica::Out Predict(const replica::SnapshotTrack* tr, double rt, double lead, float limit) {
+    if (!tr) return {};
+    auto o = tr->Present(rt, lead);
+    if (!o.valid || o.held || o.teleport || tr->Size() < 2 || o.starved > 0.05 ||
+        Len2(o.vel.x, o.vel.y) < 0.5f || Len2(o.vel.x, o.vel.y) * lead >= 3.9) return o;
+    size_t i = tr->Size() - 1;
+    while (i && tr->Get(i).t > o.toT) --i;
+    if (!i) return o;
+    const auto& a = tr->Get(i - 1);
+    const auto& b = tr->Get(i);
+    const float dt = static_cast<float>(b.t - a.t);
+    if (dt < 0.005f || dt > 0.1f || Len2(b.pos.x - a.pos.x, b.pos.y - a.pos.y) > 10 ||
+        std::abs(b.pos.z - a.pos.z) > 2 || a.vel.x * b.vel.x + a.vel.y * b.vel.y <= 0) return o;
+    const float ax = (b.vel.x - a.vel.x) / dt, ay = (b.vel.y - a.vel.y) / dt;
+    if (Len2(ax, ay) > limit) return o;  // collision or discontinuity
+    const float h = static_cast<float>(std::min(0.1, lead + o.starved));
+    o.pos.x += 0.5f * ax * h * h;
+    o.pos.y += 0.5f * ay * h * h;
+    return o;
+}
+}  // namespace
+
 replica::Out PlayerTrack::Foot(double localNow) const {
-    const replica::SnapshotTrack* tr = stream_.Track(kFoot);
-    return tr ? tr->Present(stream_.RenderTime(localNow), Lead()) : replica::Out{};
+    return Predict(stream_.Track(kFoot), stream_.RenderTime(localNow), Lead(), 6);
 }
 
 replica::Out PlayerTrack::Car(double localNow) const {
-    const replica::SnapshotTrack* tr = stream_.Track(kCar);
-    return tr ? tr->Present(stream_.RenderTime(localNow), Lead()) : replica::Out{};
+    return Predict(stream_.Track(kCar), stream_.RenderTime(localNow), Lead(), 12);
 }
 
 // ---- FootDriver -----------------------------------------------------------------------------------------------------
@@ -255,6 +278,7 @@ CarDriver::CarDriver(const motion::VehicleTuning& v, const CarFixTuning& f, cons
 void CarDriver::Reset() {
     veh_.Reset();
     fix_.Reset();
+    movingS_ = 0;
     sinceSpeed_ = 1e9f;
     skid_ = wasSkid_ = false;
     blockT_ = -1;
@@ -266,14 +290,18 @@ CarCommand CarDriver::Update(const motion::VehicleInput& in) {
     o.vc = veh_.Update(in);
     const float dt = std::clamp(in.dt, 0.0f, 0.5f);
     sinceSpeed_ += dt;
-    if (!in.haveCopy) return o;
+    if (!in.haveCopy) {
+        movingS_ = 0;
+        return o;
+    }
     if (o.vc.fix == Fix::Pin || o.vc.fix == Fix::Snap) {
+        movingS_ = 0;
         fix_.Reset();  // its physics is not trusted now: the preset starts fresh once it is
         sinceSpeed_ = 0;  // the glue gives the speed with every move
         blockT_ = -1;
         return o;
     }
-    // Its own physics carries it: the car preset decides about the position (nothing inside 0.5 m, a blend hidden in
+    // Its own physics carries it: the car preset decides about the position (a speed-dependent dead zone, a blend in
     // the motion beyond, a snap when far / stuck / the target jumped); the rotation is blended only when it is
     // clearly off, so most ticks set nothing on the copy.
     // his car slides (velocity off its heading): a sliding correction is hidden in it
@@ -284,7 +312,14 @@ CarCommand CarDriver::Update(const motion::VehicleInput& in) {
         const float c = (in.targetVel.x * fwd[0] + in.targetVel.y * fwd[1]) / tsp;
         skid_ = c < std::cos(f_.skidDeg * 3.14159265f / 180);
     }
-    net::correction::Tuning ct = fix_.GetTuning();
+    // Ease into tighter tracking at driving speed. Keep the rest dead zone
+    // for stationary cars and the first frames after a seat or physics reset.
+    const float threshold = movingS_ > 0 ? f_.blockSpeed : 3.f;
+    movingS_ = tsp >= threshold && dt < 0.1f ? std::min(0.2f, movingS_ + dt) : 0;
+    const float weight = std::clamp((movingS_ - 0.05f) / 0.15f, 0.f, 1.f);
+    auto ct = ct_;
+    ct.deadZone *= 1 - 0.94f * weight;
+    ct.gain *= 1 + 5 * weight;
     ct.speedShare = skid_ ? f_.skidShare : ct_.speedShare;
     fix_.SetTuning(ct);
     o.corr = fix_.Update(in.copy, in.target, in.targetVel, dt);
