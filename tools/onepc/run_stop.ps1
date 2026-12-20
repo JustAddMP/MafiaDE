@@ -46,3 +46,4 @@ foreach ($e in $extra) {
 }
 Say "profile and save files changed by the run: $changed (must be 0: garage.pf, aslot.pf, save*.sav, ...)"
 Say "saves: $bad file(s) differ from the backup"
+Say "trace window end $(Get-Date -Format yyyyMMdd-HHmmss)"

@@ -7,8 +7,9 @@
 # then.
 param([string]$NetSim = "latency=8,jitter=2,loss=0,dup=0", [string]$Chapter = "")
 . "$PSScriptRoot\common.ps1"
+if (Games) { Write-Output "a game is already running: close it first"; exit 1 }
 Remove-Item "$Work\run.log", "$Work\keeper.stop" -ErrorAction SilentlyContinue
-if (Games) { Say "a game is already running: close it first"; exit 1 }
+Say "trace window start $(Get-Date -Format yyyyMMdd-HHmmss)"
 
 # 1. saves: a copy and its hashes (run_stop.ps1 puts back what differs and checks every hash)
 $bak = Join-Path $Work "save-backup"

@@ -139,3 +139,9 @@ The paired checker returns 0 for a covered pass, 1 for a failed target and 2 for
 The original exploratory `--check` alone continues to print missing measurements without requiring all of them.
 `--require release` is a paired trace check. The one-PC wrapper additionally checks the rejoin segments,
 audio and save restoration. Neither result certifies physical PCs or Steam.
+
+The one-PC wrapper uses the start and end timestamps in the same run.log. It skips traces outside
+that window and returns 2 if the window or host is ambiguous. Keep the work folder until comparison
+finishes. Older recordings without markers can still be checked by passing a pair to sync_compare.py.
+Rejoins must have distinct sequence numbers, and the final audio and save checks must read zero.
+Run tests/run_evidence_test.ps1 to check selection and release evidence without starting a game.

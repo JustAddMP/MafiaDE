@@ -16,3 +16,6 @@ jobs:
       - run: node tools/scenarios/build.mjs
       - run: node out/scenarios/replay-1.0.0.mjs
       - run: node out/scenarios/replay-1.0.0.mjs tests/seat-recording.trace
+      - name: Check session selection and release evidence
+        shell: pwsh
+        run: ./tests/run_evidence_test.ps1
