@@ -1086,6 +1086,15 @@ function RV.Idle(st, ent)
 end
 
 -- (a copy held beside his car, c.aside, is put at that spot instead, with his car's rotation)
+-- Moving a just-mounted bike by millimetres every tick can disturb its rider.
+-- Compare the actual scene transform so a falling bike is still corrected.
+function M.BikeNeedsMove(c)
+  local p, q = c.ent:GetPos(), c.ent:GetRot()
+  local x, y, z = p.x-c.tx, p.y-c.ty, p.z-c.tz
+  local dot = q.v.x*c.qx + q.v.y*c.qy + q.v.z*c.qz + q.s*c.qw
+  return x*x+y*y+z*z > 0.04^2 or math.abs(dot) < 0.99966 -- about 3 degrees
+end
+
 local function setTransform(c)
   if c.bike then  -- a bike: whatever its entity does not take is logged once, not an error every tick
     local good, err = pcall(function()
@@ -1375,15 +1384,15 @@ function M.CarTick(c)
         -- sits in it all the same
         if c.rv and c.rv.driven then RV.Idle(c.rv, c.ent) end
       elseif pp and pp.vcmd and pp.vkey == c.key and (c.bike or c.bikeHint) then
-        -- a bike copy: on its rider's transform every tick (its lean and a wheelie are in that rotation); no
-        -- controls, speed, engine or signals (none known for a bike). Left to its own physics between corrections a
-        -- riderless bike would tip over.
         c.rv = c.rv or { mc = c.mc }
-        setTransform(c)
-        c.rv.setPosT = M.now
+        local ok, move = pcall(M.BikeNeedsMove, c)
+        if not ok or move then
+          setTransform(c)
+          c.rv.setPosT = M.now
+        end
         if not c.rv.bikeLogged then
           c.rv.bikeLogged = true
-          log("bike " .. c.key .. ": put on player " .. c.driver .. "'s bike transform every tick")
+          log("bike " .. c.key .. ": put on player " .. c.driver .. "'s bike transform when outside tolerance")
         end
         M.events[#M.events + 1] = "VS " .. c.driver .. " " .. c.key .. " " .. RV.Report(c.rv, c.ent)
       elseif pp and pp.vcmd and pp.vkey == c.key then
@@ -2251,6 +2260,7 @@ function M.ResetSeat(pp, key, car)
   pp.seatTries, pp.ejects, pp.seated = 0, 0, false
   pp.animTried, pp.seatAnim, pp.rearAnim, pp.seatedT, pp.seatT = nil, nil, nil, nil, nil
   pp.leaving, pp.backT, pp.otherOutT, pp.takenKey, pp.pendingUntil = nil, nil, nil, nil, nil
+  pp.bikeRetryAt, pp.bikeRecovery, pp.bikeLoop = nil, nil, nil
   pp.bikeT0, pp.lookWait, pp.lookWaitT, pp.seatStatus = nil, nil, nil, nil
   M.SeatStatus(pp, key and "requested" or "exit")
 end
@@ -2538,7 +2548,7 @@ function M.SeatBike(pp, c)
   if M.OnBike(so, c, pp.seat) then
     if pp.perch then M.PerchEnd(pp, "it sits on the bike now", true) end
     if pp.hidden then M.Hide(pp, false, true) end
-    pp.bikeRec = c
+    pp.bikeRec, pp.bikeRetryAt = c, nil
     M.SeatStatus(pp, "confirmed", "bike")
     if not pp.seated then
       pp.seated, pp.seatedT = true, M.now
@@ -2550,31 +2560,23 @@ function M.SeatBike(pp, c)
     return true
   end
   if pp.seated then
-    -- Off the bike while its player rides on. In the 0.17.0 one-PC runs of 01:59 and 02:19 (two of four) the game
-    -- threw the host's puppet off its bike copy ~100 ms after every GetOnVehicle, 163-193 times a ride, and each time
-    -- it was put back at once: on and off ten times a second. Not seen again in seven rides on 2026-10-21 03:2x; what
-    -- the checks read is traced (BKS ev=off). Thrown off 3 times within 2 s (mc_seatloop, game/puppet_guard.h SeatLoop):
-    -- perched on the saddle for the rest of this ride (M.PerchStart; no seat tried again until he gets on a bike anew).
+    -- Keep counting real losses, but let the ejection animation finish
+    -- before issuing another mount. Repeated losses use a visible fallback.
     M.SeatStatus(pp, "ejected")
     pp.seated, pp.ejects = false, (pp.ejects or 0) + 1
     pp.ejectsAll = (pp.ejectsAll or 0) + 1
-    local loop, recent = false, 1
-    if mc_seatloop then loop, recent = mc_seatloop(tonumber(pp.id) or 0, M.now) end
+    local loop = false
+    if mc_seatloop then loop = mc_seatloop(tonumber(pp.id) or 0, M.now) end
     local how = M.BikeReadout(so, c, pp.seat)
     trace("BKS", string.format("key=%s id=%s seat=%d ev=off n=%d %s loop=%d", tostring(pp.vkey), pp.id, pp.seat,
       pp.ejects, how, loop and 1 or 0))
     if pp.ejects <= 10 or pp.ejects % 50 == 0 then
       log(string.format("puppet %s is off bike %s (#%d, %s)%s", pp.id, tostring(pp.vkey), pp.ejects, how,
-        loop and "" or ": on again"))
+        loop and "" or ": waiting to remount"))
     end
     pp.seatTries = 0
-    if loop and not pp.perch then
-      log(string.format("puppet %s: thrown off bike %s %d times in 2 s: perched on its saddle for this ride instead "
-        .. "(not seated again until he gets on a bike anew)", pp.id, tostring(pp.vkey), recent or 0))
-      M.PerchStart(pp, c, "thrown off again and again")
-      pp.perch.stay = true
-      return true
-    end
+    pp.bikeRetryAt = M.now + 0.35
+    pp.bikeLoop = loop or pp.ejects >= 4
   end
   if c.mc then
     local ok, occ = pcall(function() return c.mc:GetSeatOwner(pp.seat) end)
@@ -2584,12 +2586,25 @@ function M.SeatBike(pp, c)
       return false
     end
   end
+  if pp.bikeLoop then
+    pp.bikeLoop = nil
+    M.PerchStart(pp, c, "repeated ejections")
+    pp.perch.stay = pp.bikeRecovery
+    pp.perch.recover = true
+    return true
+  end
+  if pp.bikeRetryAt and M.now < pp.bikeRetryAt then return true end
   if pp.perch then
     M.PerchTick(pp, c)
-    if pp.perch.stay or M.now - (pp.perch.retryT or pp.perch.t) < BIKE_RETRY then return true end
-    pp.perch.retryT = M.now
+    local delay = pp.perch.recover and 2 or BIKE_RETRY
+    if pp.perch.stay or M.now - pp.perch.t < delay then return true end
+    -- Release the animation and restore physics before requesting a real seat.
+    if pp.perch.recover then pp.bikeRecovery = true end
+    M.PerchEnd(pp, "retrying physical seat")
+    pp.seatTries, pp.seatT = 0, nil
   elseif (pp.seatTries or 0) >= BIKE_TRIES then
     M.PerchStart(pp, c)
+    pp.perch.stay = pp.bikeRecovery
     return true
   end
   -- the friend brain first, as for a car seat (M.Seat)

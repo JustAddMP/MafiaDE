@@ -181,7 +181,8 @@ class SeatAdapter(unittest.TestCase):
         adapter = source[source.index("local RESEAT_FAST"):source.index("function M.SeatDriverNow")]
         adapter = source[source.index("function M.Hide("):source.index("function M.GetOut(")] + adapter
         bike = source[source.index("function M.OnBike"):source.index("function M.VCall")]
-        bike += source[source.index("function M.SeatBike"):source.index("function M.PerchStart")]
+        bike += source[source.index("function M.BikeNeedsMove"):source.index("local function setTransform")]
+        bike += source[source.index("local BIKE_TRIES"):source.index("function M.PerchStart")]
         lua.execute("""
         M = {now=0, KeyOf=function() return nil end, WantsBrain=function() return false end}
         function valid(v) return v ~= nil end
@@ -243,8 +244,49 @@ class SeatAdapter(unittest.TestCase):
         assert(not M.SeatBike(pp,bike) and pp.seatStatus=="blocked")
         bike.mc.holder=so
         assert(M.SeatBike(pp,bike) and pp.seated)
+        local x, rot = 0.004, -1
+        function b:GetPos() return {x=x,y=0,z=0} end
+        function b:GetRot() return {v={x=0,y=0,z=0},s=rot} end
+        bike.tx,bike.ty,bike.tz,bike.qx,bike.qy,bike.qz,bike.qw=0,0,0,0,0,0,1
+        assert(not M.BikeNeedsMove(bike))
+        x=0.06
+        assert(M.BikeNeedsMove(bike))
+        x,rot=0,0.98
+        assert(M.BikeNeedsMove(bike))
+        local calls=0
+        function so:GetOnVehicle(ent,seat,anim)
+          assert(ent==b and seat==1 and not anim)
+          calls=calls+1
+        end
+        function M.PerchStart(pp,c) pp.perch={t=M.now} end
+        function M.PerchTick() end
+        function M.PerchEnd(pp) pp.perch=nil end
+        function mc_seatloop(id,t) return t and pp.ejects>=3 end
+        so.owner=nil
+        for n=1,3 do
+          bike.mc.holder=nil
+          M.now=M.now+0.08
+          assert(M.SeatBike(pp,bike) and not pp.seated and pp.ejects==n)
+          M.now=M.now+0.10
+          assert(M.SeatBike(pp,bike) and calls==n-1)
+          if n<3 then
+            M.now=M.now+0.30
+            assert(M.SeatBike(pp,bike) and calls==n)
+            bike.mc.holder=so
+            assert(M.SeatBike(pp,bike) and pp.seated)
+          end
+        end
+        assert(pp.perch and not pp.seated)
+        M.now=M.now+2.1
+        assert(M.SeatBike(pp,bike) and not pp.perch and calls==3)
+        bike.mc.holder=so
+        assert(M.SeatBike(pp,bike) and pp.seated)
+        bike.mc.holder=nil
+        assert(M.SeatBike(pp,bike) and pp.perch.stay)
+        M.now=M.now+15
+        assert(M.SeatBike(pp,bike) and calls==3)
         M.ResetSeat(pp,nil,nil)
-        assert(not pp.seated and pp.seatStatus=="exit")
+        assert(not pp.seated and not pp.bikeRecovery and not pp.bikeRetryAt and pp.seatStatus=="exit")
         """)
 
 
