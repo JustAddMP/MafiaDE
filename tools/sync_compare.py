@@ -359,12 +359,12 @@ def loaded_bins(tr, bins):
     events = [(t, f["active"] == "1") for t, f in tr.records.get("WLD", [])
               if f.get("active") in ("0", "1")]
     if not events:
-        # Older builds logged entry, and removal of a map marker on world unload.
+        # Older builds also use M.Player() for the door world key and map markers.
         # Without positive unload evidence a missing puppet remains a failure.
         for t, msg in tr.logs:
             if "local player in world" in msg:
                 events.append((t, True))
-            elif "map marker" in msg and "removed (our world goes)" in msg:
+            elif "doors: new world (-):" in msg or ("map marker" in msg and "removed (our world goes)" in msg):
                 events.append((t, False))
     if not events:
         return bins

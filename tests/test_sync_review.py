@@ -94,6 +94,9 @@ class Coverage(unittest.TestCase):
         tr.logs = [(3, "map marker 25 removed (our world goes)")]
         tr.records = {}
         self.assertEqual(sync.loaded_bins(tr, bins), bins[:6])
+        tr.logs = [(0, "local player in world"), (2, "doors: new world (-): forgetting 0 doors"),
+                   (4, "local player in world")]
+        self.assertEqual(sync.loaded_bins(tr, bins), bins[:4] + bins[8:])
 
     def test_pipeline(self):
         tx = {23: (10, {"wait": "2"})}

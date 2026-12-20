@@ -147,6 +147,7 @@ struct Remote {
     float rateHz = 0;
     // driving his puppet / his car copy here (game/player_motion.h over net/remote_motion.h); fed by the Lua glue's
     // reports
+    std::string drivenProfile;  // identity of the puppet that supplied the last position report
     pmotion::FootDriver foot;
     pmotion::CarDriver car;
     bool giveSpeed = false;  // this tick: his car copy is given his speed without a move
@@ -1815,6 +1816,15 @@ void MainTick(lua_State* L, float dt) {
             }
             for (auto& [id, rem] : sh.remotes) {
                 if (rem.snaps.empty()) continue;
+                const auto profile = ProfileFor(sh, id);
+                if (profile != rem.drivenProfile) {
+                    // A look change replaces the entity in this Lua tick. The previous
+                    // body's position must never issue a correction to the replacement.
+                    sh.pupReports.erase(id);
+                    rem.foot.Reset();
+                    rem.catchup.Reset();
+                    rem.drivenProfile = profile;
+                }
                 rem.track.Update(now);  // the render clock toward its adaptive delay (net/playout.h)
                 PlayerState s = Present(rem, now);
                 if (core::trace::IsOpen() && rem.profiled != rem.recvCount) {
@@ -1840,7 +1850,7 @@ void MainTick(lua_State* L, float dt) {
                     core::trace::Line("ACT", "id=%u kind=%s seq=%u missed=%d", id, actions::Name(act.play),
                                       s.act.seq, act.missed);
                 }
-                AppendTarget(cmds, ProfileFor(sh, id), id, s, lc, vc, act.play, rem.fast.Hidden(), rem.giveSpeed);
+                AppendTarget(cmds, profile, id, s, lc, vc, act.play, rem.fast.Hidden(), rem.giveSpeed);
             }
         }
     }

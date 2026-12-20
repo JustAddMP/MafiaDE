@@ -585,6 +585,23 @@ void TestRest() {
     in.targetVel = {4, 0, 0};
     const LocomotionCommand run = mv.Update(in);
     Check(run.gait == Gait::Run && !mv.Resting(), "he runs: his gait, no rest blend");
+    // During the turn in the Free Ride trace the AI kept running the old
+    // way at 2.6 m/s while the target ran away at 3.8 m/s.
+    FootDriver turn;
+    LocomotionInput chase = in;
+    chase.targetVel.x = 3.8f;
+    chase.dt = 0.005f;
+    chase.target.x = 0;
+    bool snapped = false;
+    for (int i = 0; i < 400; ++i) {
+        const auto step = turn.Update(chase);
+        snapped |= step.fix == LocomotionCommand::Fix::Snap;
+        chase.copy.x += step.nudge.x - 2.6f * chase.dt;
+        chase.target.x += chase.targetVel.x * chase.dt;
+    }
+    Check(!snapped && std::abs(chase.target.x - chase.copy.x) < 0.4f,
+          "reversal: opposing AI walk does not pull the puppet away",
+          Fmt("%.3f m off", std::abs(chase.target.x - chase.copy.x)));
     // a correction the caller applied instead (traversal Catchup: a blend after a move) is not taken for walking
     FootDriver ap;
     LocomotionInput st;
