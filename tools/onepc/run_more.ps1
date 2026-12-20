@@ -11,7 +11,7 @@
 #             him on (PoliceChase), the guest's game spawns no police of its own
 # -Steps picks some (comma separated, in this order). Screenshots of the game windows only ($Work\shots\2x-...), notes
 # in $Work\run.log. See tools/onepc/README.md "run_more.ps1" for what to look for.
-param([string]$Steps = "drive,ride,leashcar,down,rejoin,crime")
+param([string]$Steps = "drive,ride,leashcar,down,rejoin,crime", [switch]$StationaryHost)
 . "$PSScriptRoot\common.ps1"
 $want = $Steps -split ","
 function Step([string]$n) { $want -contains $n }
@@ -129,7 +129,10 @@ if (Step "rejoin") {
   Say "guest in the world again: $((Count 'guest' 'local player in world') -gt $w0)"; Say (Fit 1)
   Start-Sleep 10; Both "29-guest-rejoined"
   # a minute together after the rejoin (each walks a little): the second session's foot.* numbers
-  Say (Keys 1 @("W") 3000); Start-Sleep 2; Say (Keys 0 @("W") 3000); Start-Sleep 45; Both "29b-a-minute-after-rejoin"
+  if (-not $StationaryHost) {
+    Say (Keys 1 @("W") 3000); Start-Sleep 2; Say (Keys 0 @("W") 3000)
+  }
+  Start-Sleep 45; Both "29b-a-minute-after-rejoin"
 }
 
 if (Step "crime") {

@@ -103,12 +103,13 @@ chapter, START only then (never STORY, the player's own story).
 
 ## The harsh network profile
 
-`run_start.ps1 -NetSim "latency=40,jitter=15,loss=0.02,dup=0"`: about 100 ms round trip and 2 % of the datagrams
-lost each way. The default targets of `sync_compare --check` are for the default lag (8 ms +-2); with this profile
-these looser limits are what to hold it to (read the FAIL lines of compare.txt against them; the defaults are not
-changed):
+Use `run_start.ps1 -NetSim "latency=40,jitter=15,loss=2,dup=0"` and `compare.ps1 -ProfileName stress`.
+Core accepts **percentage points** and divides by 100 in net_sim.h. The October 21 recording used
+`loss=0.02` (0.02% loss). Its figures below are historical only. Replay it with
+`tools/sync_compare.py HOST GUEST --profile archive --require drive`. The stress profile checks the SES
+records for 2% on both peers. A fresh live test at that setting is outstanding.
 
-| metric | default | harsh profile | first harsh run (2026-10-21 07:30, run_test + run_more, SUM rtt median 91 ms) |
+| metric | default | harsh profile | archived 0.02% run (2026-10-21 07:30, run_test + run_more, SUM rtt median 91 ms) |
 |---|---|---|---|
 | `lat.player.p95` | <= 40 ms | **<= 100 ms** (the 40 ms +-15 one way is in it) | 66.0 (host) / 70.8 (guest); after the rejoin 66.0 / 79.5 |
 | `seat.flips_per_min` | 0 | **<= 2** (an AI passenger / driver put in at once and thrown out, put back, 2-3 times before the slower re-seat; more often with this lag) | 1.60 (host on the guest: his puppet in the guest's front passenger seat, thrown out 3 times) / 0.35 |
@@ -123,3 +124,16 @@ removing a puppet (simulated by losstest.lua), a bike from the garage (spawned b
 taken out of the real garage menu (garage_take.lua changes the garage by script; that the script API is
 `game.garage` is UNVERIFIED), a STORY host (his story saves stay real, only the profile is kept out: a STORY run
 would change aslot\save*.sav on purpose).
+
+## Seat recovery checks
+
+The short run uses `compare.ps1 -Require foot` (the default). For a two-way driving run include
+`run_more.ps1` and use `compare.ps1 -Require drive`. For the longer release run follow
+[the validation sequence](../../docs/sync-validation.md). Use a fresh MC_ONEPC_WORK for each profile.
+`run_seats.ps1` expects both games already in a test Free Ride, on foot, and uses the keyboard.
+It never starts a game. A failed probe ends the scenario. Always finish with run_stop.ps1.
+
+The paired checker returns 0 for a covered pass, 1 for a failed target and 2 for incomplete evidence.
+The original exploratory `--check` alone continues to print missing measurements without requiring all of them.
+`--require release` is a paired trace check. The one-PC wrapper additionally checks the rejoin segments,
+audio and save restoration. Neither result certifies physical PCs or Steam.
