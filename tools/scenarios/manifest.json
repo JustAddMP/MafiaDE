@@ -1,0 +1,8 @@
+{
+  "version": "1.0.0",
+  "modules": [
+    {"name":"events","requires":[]},
+    {"name":"seats","requires":["events"]},
+    {"name":"replay","requires":["seats"]}
+  ]
+}
