@@ -134,6 +134,36 @@ class Coverage(unittest.TestCase):
         self.assertEqual((counts["wrong"], counts["hid"], counts["stale"]), (5, 5, 1))
 
 
+class ImpactTiming(unittest.TestCase):
+    def test_displayed_pose(self):
+        from lupa.lua51 import LuaRuntime
+        source = (root / "src/game/player_sync.lua").read_text(encoding="utf8")
+        body = source[source.index("local function pvpHittable"):source.index("-- The puppet our swing reaches")]
+        LuaRuntime().execute("""
+        M = {now=0}
+        function valid(v) return v ~= nil end
+        """ + body + """
+        local x = 0
+        local function pos() return {x=x,y=0,z=0} end
+        local pp = {so={GetPos=pos}, st="alive"}
+        M.RememberBody(pp)
+        x, M.now = 0.1, 0.02
+        assert(math.abs(M.BodyAt(pp,0.01).x - 0.05) < 1e-6)
+        assert(M.BodyAt(pp,-1).x == x)
+        pp.veh = true
+        assert(M.BodyAt(pp,0.01).x == x)
+        pp.veh, x = nil, 10
+        assert(M.BodyAt(pp,0.01).x == x)
+        x, M.now = 0.1, 0.05
+        assert(M.BodyAt(pp,0.01).x == x)
+        pp.so = {GetPos=pos}
+        assert(M.BodyAt(pp,0.04).x == x)
+        pp.hidden = true
+        M.RememberBody(pp)
+        assert(not pp.previousBody)
+        """)
+
+
 class SeatAdapter(unittest.TestCase):
     def test_actual_lua(self):
         from lupa.lua51 import LuaRuntime

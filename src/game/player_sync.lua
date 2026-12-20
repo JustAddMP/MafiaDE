@@ -4599,17 +4599,36 @@ local function pvpHittable(pp)
     not pp.deadShown
 end
 
+-- Last displayed pose only. The engine still owns damage and cover. The
+-- fallback tests compensate the fraction of a frame between input and sampling.
+function M.RememberBody(pp)
+  if not pvpHittable(pp) then pp.previousBody = nil return end
+  local b = pp.so:GetPos()
+  pp.previousBody = {so=pp.so, t=M.now, x=b.x, y=b.y, z=b.z}
+end
+
+function M.BodyAt(pp, at)
+  local b, prev = pp.so:GetPos(), pp.previousBody
+  if not at or not prev or prev.so ~= pp.so or not pvpHittable(pp) then return b end
+  local dt = M.now - prev.t
+  if dt <= 0 or dt > 0.1 or at < prev.t or at >= M.now or M.now - at > 0.025 then return b end
+  local x, y, z = prev.x - b.x, prev.y - b.y, prev.z - b.z
+  if x*x + y*y + z*z > (0.08 + 8*dt)^2 then return b end
+  local u = (M.now - at) / dt
+  return {x=b.x+x*u, y=b.y+y*u, z=b.z+z*u}
+end
+
 -- The puppet our swing reaches. mode "swing": within SWING_REACH in front of us (45 degrees either side), nearest
 -- first; "lock": the lock-on pick (2.6 m, 70 degrees); "locked": only `only`, the locked puppet (2.3 m, 60 degrees).
 -- src/game/pvp_hit.h PickMelee (mc_pvp_melee); without it (an older dll) the 0.15.0 swing test.
-function M.SwingTarget(p, mode, only, dir)
+function M.SwingTarget(p, mode, only, dir, at)
   local a, d = p:GetPos(), dir or p:GetDir()
   local list = only and { only } or pvpBodies(false)
   if #list == 0 then return nil end
   if mc_pvp_melee then
     local args = {}
     for _, pp in ipairs(list) do
-      local b = pp.so:GetPos()
+      local b = M.BodyAt(pp, at)
       args[#args + 1], args[#args + 2], args[#args + 3] = b.x, b.y, b.z
     end
     local i = mc_pvp_melee(mode or "swing", a.x, a.y, a.z, d.x, d.y, (table.unpack or unpack)(args))
@@ -4686,7 +4705,7 @@ function M.MeleeTick(p)
       local pp, how = nil, "swing"
       if not aimed and M.friendlyFire and not p:GetOwner() then
         if sw.lock and pvpHittable(sw.lock) then
-          pp, how = M.SwingTarget(p, "locked", sw.lock), "locked"
+          pp, how = M.SwingTarget(p, "locked", sw.lock, nil, sw.t + SWING_IMPACT), "locked"
           -- did the turn take? (our facing at the impact against the direction to the puppet)
           local off, dist = facingOff(p, sw.lock)
           M.lockTurns = (M.lockTurns or 0) + 1
@@ -4698,7 +4717,7 @@ function M.MeleeTick(p)
           trace("PVM", string.format("id=%s heavy=%d off0=%.0f off=%.0f dist=%.2f hit=%d", sw.lock.id,
             sw.heavy and 1 or 0, sw.lockOff or -1, off, dist, pp and 1 or 0))
         end
-        if not pp then pp, how = M.SwingTarget(p, "swing"), "swing" end
+        if not pp then pp, how = M.SwingTarget(p, "swing", nil, nil, sw.t + SWING_IMPACT), "swing" end
       end
       if pp then
         local amount = sw.heavy and SWING_DAMAGE.heavy or SWING_DAMAGE.light
@@ -4828,11 +4847,13 @@ function M.ShotFired(p, weapon, n)
   local cam = game.cameramanager:GetPlayerCamera()
   local c, d = cam and cam:GetPos(), cam and cam:GetDir()
   local shot = { t = M.now, weapon = weapon, n = n }
+  local dt = M.now - (M.ammoAt or M.now)
+  local at = dt > 0 and dt <= 0.05 and M.now - dt * 0.5 or nil
   local list = pvpBodies(true)
   if c and d and mc_pvp_ray and #list > 0 then
     local args = {}
     for _, pp in ipairs(list) do
-      local b = pp.so:GetPos()
+      local b = M.BodyAt(pp, at)
       local good, hd = pcall(pp.so.GetBonePos, pp.so, "Head")
       args[#args + 1], args[#args + 2], args[#args + 3] = b.x, b.y, b.z
       args[#args + 1] = (good and hd and hd.z > b.z + 0.5 and hd.z < b.z + 2.2) and hd.z or 0
@@ -5398,7 +5419,7 @@ local function countShots(p, weapon)
     M.reloadUntil = M.now + 1.0  -- the clip was refilled: show a reload even if IsReloading() missed it
     log("we reloaded (" .. weapon .. ")")
   end
-  M.shotWeapon, M.shotAmmo = weapon, ammo
+  M.shotWeapon, M.shotAmmo, M.ammoAt = weapon, ammo, M.now
 end
 
 -- A swim getter on the player, if this build has one (none is in the bindings' lists, docs/re-notes.md appendix; a
@@ -6088,6 +6109,9 @@ function M.Update(dt, cmds)
   if player then
     local good, s = pcall(M.Sample, aimInput)
     if good then sample = s else logErr("sample", s) end
+  end
+  for _, pp in pairs(M.pup) do
+    if player and active then pcall(M.RememberBody, pp) else pp.previousBody = nil end
   end
   for _, h in ipairs(M.hitq) do M.events[#M.events + 1] = h end
   M.hitq = {}
