@@ -686,7 +686,15 @@ def compare(sender, receiver, args, worst):
     player_lat = [(t, f) for t, f in receiver.records["LAT"] if f.get("sys") == "player"
                   and num(f.get("from")) == sid and f.get("held") != "1" and in_session(t)]
     starts = [t for t, f in receiver.records["JN"] if f.get("ev") == "begin" and in_session(t)]
+    for field, label, unit in (("wait", "sample to dispatch", "ms"), ("bytes", "state payload", "bytes")):
+        values = [num(tx[k][1][field]) for k in sent_in if num(tx[k][1].get(field)) is not None]
+        if values:
+            print("  %s: %s" % (label, stats_line(values, unit)))
     if player_lat:
+        for field, label in (("queue", "transport queue (included in age)"), ("hand", "dispatch to script tick")):
+            values = [num(f[field]) for _, f in player_lat if num(f.get(field)) is not None]
+            if values:
+                print("  %s: %s" % (label, stats_line(values, "ms")))
         # The aggregate LAT table also contains other peers and earlier guest sessions.
         applied = [num(f["apply"]) for _, f in player_lat if num(f.get("apply")) is not None]
         if stamps and applied:

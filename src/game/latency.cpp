@@ -21,6 +21,7 @@ double Now() {
 struct Pending {
     double recvAt;
     float ageMs;
+    double queueMs;
     net::PlayerId from;
 };
 
@@ -149,7 +150,7 @@ void Received(System s, net::PlayerId from) {
     const float age = st.session->MessageAgeMs();
     if (age < 0) return;  // not stamped / clocks not synced yet
     Sys& sy = st.sys[s];
-    sy.pending.push_back({Now(), age, from});
+    sy.pending.push_back({Now(), age, st.session->MessageQueueMs(), from});
     while (sy.pending.size() > kMaxPending) sy.pending.pop_front();
 }
 
@@ -174,8 +175,8 @@ void Applied(System s) {
             sy.window.push_back(apply);
         }
         if ((!stream || sy.count % 4 == 0) && core::trace::IsOpen())
-            core::trace::Line("LAT", "sys=%s from=%u age=%.1f hand=%.1f apply=%.1f held=%d", Name(s), p.from, p.ageMs,
-                              hand, apply, resumed ? 1 : 0);
+            core::trace::Line("LAT", "sys=%s from=%u age=%.1f hand=%.1f apply=%.1f held=%d queue=%.2f", Name(s), p.from, p.ageMs,
+                              hand, apply, resumed ? 1 : 0, p.queueMs);
         ++sy.count;
     }
     sy.pending.clear();
