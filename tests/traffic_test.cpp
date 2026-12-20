@@ -285,6 +285,19 @@ void TestHost() {
     sent = 0;
     for (auto& po : out) sent += po.sent;
     Check(sent > 0, "host: moved cars are sent", Fmt("%.0f", sent));
+    bool split = false, correct = true;
+    for (const auto& po : out) {
+        split |= po.nearPackets && po.nearPackets < po.states.size();
+        for (size_t i = 0; i < po.states.size(); ++i) {
+            mc::net::ByteReader reader(po.states[i]);
+            uint32_t stamp = 0;
+            std::vector<CarState> decoded;
+            correct &= ReadStates(reader, stamp, decoded);
+            for (const auto& car : decoded)
+                correct &= (car.pos.x <= 30) == (i < po.nearPackets);
+        }
+    }
+    Check(split && correct, "host: nearby cars have their own packets ahead of bulk traffic");
     // after refresh (1.5 s) an unchanged car is sent again
     double t = 0.6;
     uint32_t refreshed = 0;
@@ -1324,7 +1337,7 @@ void TestRoute() {
                 if (!weHost && from == net::kHostPlayer) {
                     if (id == kMsgSpawn) want = Inbound::Spawn;
                     if (id == kMsgDespawn) want = Inbound::Despawn;
-                    if (id == kMsgStates) want = Inbound::States;
+                    if (id == kMsgStates || id == kMsgNearStates) want = Inbound::States;
                 }
                 if (weHost && from != net::kHostPlayer && id == kMsgBump) want = Inbound::Bump;
                 const Inbound got = Route(id, weHost != 0, from);
@@ -1335,7 +1348,7 @@ void TestRoute() {
                 }
                 read += got != Inbound::Ignore;
             }
-    Check(table && read == 3 * 1 + 3, "route: a guest reads the host's spawn / despawn / states, the host a guest's bump",
+    Check(table && read == 4 + 3, "route: a guest reads the host's spawn / despawn / states, the host a guest's bump",
           Fmt("%.0f of 128 combinations read", read));
     bool retired = kRetiredFirst == 0x0224 && kRetiredLast == 0x0227;
     for (uint16_t id = kRetiredFirst; id <= kRetiredLast; ++id)
@@ -1968,7 +1981,7 @@ void TestLatencySystems() {
     using namespace mc::game;
     bool retired = true;
     for (uint16_t id = 0x0224; id <= 0x0227; ++id) retired &= latency::SystemOf(id) == latency::kCount;
-    Check(latency::SystemOf(0x0222) == latency::kTraffic && latency::SystemOf(0x0220) == latency::kTrafficEvent &&
+    Check(latency::SystemOf(kMsgNearStates) == latency::kTraffic && latency::SystemOf(0x0222) == latency::kTraffic && latency::SystemOf(0x0220) == latency::kTrafficEvent &&
               latency::SystemOf(0x0221) == latency::kTrafficEvent && latency::SystemOf(0x0223) == latency::kTrafficEvent &&
               retired,
           "latency: 0x0222 traffic, 0x0220 / 0x0221 / 0x0223 traffic-event, 0x0224-0x0227 none");

@@ -71,7 +71,7 @@ System SystemOf(uint16_t id) {
     if (id >= 0x0213 && id <= 0x0217) return kNpcEvent;  // NPC infos, leaves
     if (id == 0x0211 || id == 0x0410) return kNpcEvent;  // NPC death, a guest's NpcHit
     // (0x0420-0x0426, the guest-owned NPCs' messages, are retired: neither sent nor read, docs/host-authority.md)
-    if (id == 0x0222) return kTraffic;  // the host's traffic states
+    if (id == 0x0222 || id == 0x0228) return kTraffic;  // the host's traffic states
     if (id >= 0x0220 && id <= 0x0223) return kTrafficEvent;  // spawn, despawn, bump (0x0224-0x0227 retired)
     if (id >= 0x0230 && id <= 0x023F) return kDoor;
     if (id >= 0x0240 && id <= 0x024F) return kExplosion;
@@ -110,6 +110,7 @@ void Configure(net::Session& s) {
     s.SetPriority(0x0207, 0x0207, Priority::Normal);    // JoinReport (guest -> host, once per join / reconnect)
     s.SetPriority(0x0208, 0x0209, Priority::Normal);    // LeashConfig, LeashEvent (the leash, game/leash.h)
     s.SetPriority(0x0211, 0x0211, Priority::Critical);  // NPC death
+    s.SetPriority(0x0228, 0x0228, Priority::Normal);    // traffic within 30 m
     s.SetPriority(0x0222, 0x0222, Priority::Bulk);      // traffic car states
     s.SetPriority(0x0210, 0x0210, Priority::Normal);    // NPC states (thinned only when far over the budget)
     s.SetPriority(0x0280, 0x0280, Priority::Bulk);      // pedestrian states (thinned first)

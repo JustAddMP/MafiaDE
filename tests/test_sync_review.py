@@ -79,6 +79,14 @@ class Coverage(unittest.TestCase):
         self.assertEqual(self.ride(range(10), missing=True)["missing"], 10)
         self.assertFalse(sync.METRICS)
 
+    def test_pipeline(self):
+        tx = {23: (10, {"wait": "2"})}
+        f = dict(sT="23", age="12", queue="3", script="4")
+        self.assertEqual(sync.pipeline_ms(tx, f), (18, 7))
+        for key, value in (("sT", "0"), ("age", "-1"), ("script", "nan")):
+            self.assertIsNone(sync.pipeline_ms(tx, {**f, key: value}))
+        self.assertIsNone(sync.pipeline_ms({}, f))
+
     def test_loss_is_percent(self):
         for tr in self.traces:
             tr.records["SES"].append((0, dict(part="netsim", on="1", udp="1", latency="40",

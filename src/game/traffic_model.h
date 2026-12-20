@@ -29,6 +29,7 @@ namespace mc::game::traffic {
 // The host's traffic, as in 0.15 (the only traffic there is):
 constexpr uint16_t kMsgSpawn = 0x0220;    // host -> one guest, reliable: cars he gets copies of (model, kind, look)
 constexpr uint16_t kMsgDespawn = 0x0221;  // host -> one guest, reliable: cars he no longer gets
+constexpr uint16_t kMsgNearStates = 0x0228;  // same body, near cars before bulk traffic
 constexpr uint16_t kMsgStates = 0x0222;   // host -> one guest, unreliable: packed car states
 constexpr uint16_t kMsgBump = 0x0223;     // a guest -> host, reliable: his copy of a host car was knocked off (logged)
 // Retired with the region authority (docs/host-authority.md): TrafficSpawn2 / Despawn2 / States2 / Bump2, a guest's
@@ -199,6 +200,7 @@ struct HostConfig {
 };
 
 struct PeerOut {
+    size_t nearPackets = 0;  // first packets in states
     uint32_t peer = 0;
     std::vector<std::vector<uint8_t>> spawns;    // TrafficSpawn payloads
     std::vector<std::vector<uint8_t>> despawns;  // TrafficDespawn payloads

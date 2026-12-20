@@ -284,7 +284,7 @@ Inbound Route(uint16_t id, bool weHost, net::PlayerId from) {
     if (!weHost && fromHost) {  // a guest: the host's cars
         if (id == kMsgSpawn) return Inbound::Spawn;
         if (id == kMsgDespawn) return Inbound::Despawn;
-        if (id == kMsgStates) return Inbound::States;
+        if (id == kMsgStates || id == kMsgNearStates) return Inbound::States;
     }
     // the host: a guest's copy of one of his cars was knocked off (no guest owns a car another guest could bump)
     if (weHost && !fromHost && from < net::kMaxPlayers && id == kMsgBump) return Inbound::Bump;
@@ -556,7 +556,7 @@ void AuthorityTraffic::Tick(double now, uint32_t hostMs, std::vector<PeerOut>& o
         }
         po.spawned = static_cast<uint32_t>(spawns.size());
         // states: the interest manager's due list, admitted cars only, unchanged ones only now and then
-        std::vector<CarState> states;
+        std::vector<CarState> states, nearby;
         for (const auto& item : im_.SendList(key)) {
             const auto net = static_cast<uint16_t>(item.entity);
             auto ad = p.admitted.find(net);
@@ -568,12 +568,15 @@ void AuthorityTraffic::Tick(double now, uint32_t hostMs, std::vector<PeerOut>& o
                 continue;
             }
             ad->second = Sent{q, now};
-            states.push_back(st);
+            (item.distance <= 30 ? nearby : states).push_back(st);
+            sentNets.insert(st.net);
         }
-        for (const CarState& st : states) sentNets.insert(st.net);
         for (uint16_t n : added) sentNets.insert(n);
-        po.states = PackStates(hostMs, states, cfg_.maxPerPacket);
-        po.sent = static_cast<uint32_t>(states.size());
+        po.states = PackStates(hostMs, nearby, cfg_.maxPerPacket);
+        po.nearPackets = po.states.size();
+        auto distant = PackStates(hostMs, states, cfg_.maxPerPacket);
+        for (auto& packet : distant) po.states.push_back(std::move(packet));
+        po.sent = static_cast<uint32_t>(states.size() + nearby.size());
         p.stats.relevant = static_cast<uint32_t>(p.relevant.size());
         p.stats.admitted = static_cast<uint32_t>(p.admitted.size());
         p.stats.spawned += po.spawned;

@@ -100,7 +100,7 @@ void Append(Shared& sh, const std::string& line) {
 }
 
 // ---- messages (render thread) ------------------------------------------------------------------------------------------
-// Only 0x0220-0x0223 are registered; Route (game/traffic_model.h) decides whether this game reads one: a guest the
+// 0x0220-0x0223 and 0x0228 are registered; Route (game/traffic_model.h) decides whether this game reads one: a guest the
 // host's spawn / despawn / states, the host a guest's bump. The host shows nobody's traffic; the retired 0x0224-0x0227
 // (a guest's own traffic, guest -> guest) are not registered at all.
 bool Accept(uint16_t id, net::PlayerId from, Inbound want) {
@@ -562,8 +562,10 @@ void AuthSend(double now) {
             if (_session->SendTo(peer, kMsgSpawn, b, net::Reliability::Reliable)) ++_spawnMsgs;
             _bytesSent += b.size();
         }
+        size_t packet = 0;
         for (const auto& b : po.states) {
-            if (_session->SendTo(peer, kMsgStates, b, net::Reliability::Unreliable)) ++_stateMsgs;
+            const auto id = packet++ < po.nearPackets ? kMsgNearStates : kMsgStates;
+            if (_session->SendTo(peer, id, b, net::Reliability::Unreliable)) ++_stateMsgs;
             _bytesSent += b.size();
         }
         if (po.spawned || po.despawned) {
@@ -646,12 +648,13 @@ void TrafficSync::Attach(net::Session& session) {
     session.On(kMsgSpawn, &OnSpawn);
     session.On(kMsgDespawn, &OnDespawn);
     session.On(kMsgStates, &OnStates);
+    session.On(kMsgNearStates, &OnStates);
     session.On(kMsgBump, &OnBump);
 }
 
 void TrafficSync::Detach() {
     if (_session) {
-        for (uint16_t id : {kMsgSpawn, kMsgDespawn, kMsgStates, kMsgBump}) _session->Off(id);
+        for (uint16_t id : {kMsgSpawn, kMsgDespawn, kMsgStates, kMsgNearStates, kMsgBump}) _session->Off(id);
     }
     _session = nullptr;
     delete _auth;

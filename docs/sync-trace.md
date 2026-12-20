@@ -331,3 +331,19 @@ Per player as seen on the other game:
 `sync_compare.py` takes a bundle zip wherever it takes a trace (it reads the biggest `.trace` in it).
 
 `--csv DIR` writes the lined-up series (`foot-p<id>-on-<role>.csv`, `car-p<id>-on-<role>.csv`) for plotting.
+
+## Timing a player update in 0.17.2
+
+`TX wait` measures milliseconds from sample capture to the start of broadcast.
+`bytes` is the state payload size before session framing. Match the sender's
+`sT` to the receiver's `PLT` for that sender. Each successful Lua update
+reports the newest fresh sample available to its motion controller.
+
+- `age` estimates send to dispatch with the session clock. Negative means unknown.
+- `queue` is the transport event queue portion of age. It reads zero for transports
+  without arrival timestamps. It excludes time waiting in the OS socket buffer.
+- `script` runs from the state handler to the end of the Lua update.
+
+`sync_compare.py` reports wait + age + script for matched samples and queue + script
+for the local portion. The controller may interpolate older poses. Neither measure
+includes GPU presentation, physical display delay or the time for AI to finish a move.

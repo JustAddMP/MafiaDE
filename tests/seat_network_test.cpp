@@ -16,6 +16,7 @@ using Clock = std::chrono::steady_clock;
 
 bool Run(const char* profile, float expectedLoss, bool reverse) {
     net::UdpOptions options;
+    options.ioPump = true;
     net::NetSim sim;
     if (!net::ParseNetSim(profile, sim)) return false;
     net::ApplyNetSim(sim, options);

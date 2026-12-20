@@ -674,7 +674,7 @@ Measuring: every session writes a sync trace; compare the two with tools/sync_co
   resends, the reliable backlog, then KB/s and messages/s per message (PlayerState, NpcStates, HostSave, ...), and any
   drops (core's NetMonitor, external/core/docs/protocol.md "Traffic statistics"). F7 shows the last second.
 - Settings (ini or `--key value`): `net_budget_kbps` (per-peer limit, KiB/s, default 1024), `net_state_hz` (default
-  60), `net_interp_ms` (default 50). Host: `enemies_target_guests` (default 1: the host's enemies target the guests' puppets,
+  120), `net_interp_ms` (initial delay, default 25), `net_udp_pump` (default 1, 0 for polling only). Host: `enemies_target_guests` (default 1: the host's enemies target the guests' puppets,
   docs/game-api.md 15).
 - The leash (host's ini, sent to the guests; docs/host-authority.md 3, docs/protocol.md "The leash"): `leash_warn_m`
   (default 300; 0 = off), `leash_max_m` (400), `leash_countdown_s` (10; 0 = warning only). Read every 2 s, so a change

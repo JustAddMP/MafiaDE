@@ -3,6 +3,14 @@
 Mod versions of MafiaCoop (Mafia: Definitive Edition co-op). Everyone in a session needs the same version. Supported
 game: the Steam build 16502642 (exe CRC32 `BCE2C8EF`).
 
+## 0.17.2 (unreleased, offline checks only)
+
+Both peers need build 1702. PlayerState v5 compresses vectors and sends fresh samples
+at up to 120 Hz with immediate action updates. UDP receives and acknowledges packets
+between frames. Driving correction adapts to speed, and nearby traffic goes first.
+Fallback shot and melee tests interpolate up to 25 ms of displayed movement.
+Trace timing now covers sample capture through the receiving Lua update.
+
 ## 0.17.1 (2026-10-21), pre-release, checked on one PC, not yet tested on two PCs
 
 Fixes for 0.17.0, above all its save bug: **a co-op Free Ride host who died had his real story save

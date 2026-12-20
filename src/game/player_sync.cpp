@@ -1,4 +1,5 @@
 #include "game/player_sync.h"
+#include "game/snapshot_codec.h"
 #include "game/sectors_guard.h"
 
 #include "core/config.h"
@@ -62,22 +63,21 @@ constexpr uint16_t kMsgHit = 0x0400;       // attacker -> victim: the attacker h
 // one feature but not the other) is misread in a car, which the modVersion handshake rules out. Older readers stop
 // before them. The pose block (u8 bits [, u32 body]: player_actions.h, traversal) follows the action block, also
 // optional: a state without it reads as "no pose", older readers stop before it.
-constexpr uint8_t kStateVersion = 4;
-// State rate and interpolation (docs/protocol.md "PlayerState"). Measured 2026-10-16 (position traces): at 20 Hz
-// with 100 ms delay a car copy trailed its driver by up to 1 m at 10 m/s; the state is ~60 bytes, so 60 Hz costs
-// ~4 KB/s per player. ini: net_state_hz (10..120, default 60), net_interp_ms (0..500, default 50): the playout delay
-// until the adaptive one (net/playout.h, per remote player: jitter + snapshot interval) has enough states.
+// v5 quantises vectors independently in every packet. No baseline is needed after loss.
+constexpr uint8_t kStateVersion = 5;
 double SendInterval() {
-    static const double v = 1.0 / std::clamp(core::Config::Get().GetInt("net_state_hz", 60), 10, 120);
+    static const double v = 1.0 / std::clamp(core::Config::Get().GetInt("net_state_hz", 120), 10, 120);
     return v;
 }
 double InterpDelay() {
-    static const double v = std::clamp(core::Config::Get().GetInt("net_interp_ms", 50), 0, 500) / 1000.0;
+    static const double v = std::clamp(core::Config::Get().GetInt("net_interp_ms", 25), 0, 500) / 1000.0;
     return v;
 }
 net::playout::PlayoutTuning PlayoutTuning() {
     net::playout::PlayoutTuning t;
     t.startDelay = InterpDelay();
+    t.margin = 0.002;
+    t.lowerRate = 0.06;
     return t;
 }
 // Interpolation (Hermite through the states with their velocities), extrapolation (250 ms, then held) and the "now"
@@ -140,7 +140,8 @@ struct Remote {
     // of the car he drives (game/player_motion.h)
     pmotion::PlayerTrack track{PlayoutTuning()};
     double lastRecv = 0;
-    uint32_t recvCount = 0;
+    uint32_t recvCount = 0, profiled = 0;
+    double queueMs = 0, ageMs = -1;
     double rateWindowStart = 0;
     uint32_t rateWindowCount = 0;
     float rateHz = 0;
@@ -241,8 +242,7 @@ net::Session* _session = nullptr;
 // connection and came back (core "Reconnect") new again, even if that happened between two ticks.
 std::set<std::pair<net::PlayerId, uint32_t>> _seenPlayers;
 bool _enterWasDown = false;
-double _sendAccum = 0;
-double _sentSampleAt = -1;  // localAt of the sample sent last
+snapshot::Pacer _pacer;
 uint32_t _sent = 0;
 bool _haveActSeq = false;  // the action counter of the last state sent (player_actions.h), for the log
 uint8_t _lastActSeq = 0;
@@ -368,24 +368,24 @@ bool MapMarkersOn() { return core::Config::Get().GetInt("map_markers", 1) != 0; 
 void Write(net::ByteWriter& w, const PlayerState& s, uint32_t timeMs) {
     w.U8(kStateVersion);
     w.U32(timeMs);
-    for (float v : s.pos) w.F32(v);
-    w.F32(s.head[0]);
-    w.F32(s.head[1]);
-    for (float v : s.vel) w.F32(v);
+    for (float v : s.pos) snapshot::Scalar(w, v, 256, 1e6f);
+    snapshot::Direction(w, s.head[0]);
+    snapshot::Direction(w, s.head[1]);
+    for (float v : s.vel) snapshot::Scalar(w, v, 128, 1e3f);
     w.U8(s.mode);
     w.U8(s.flags);
     w.U8(s.health);
     w.Str(s.weapon);
     w.U8(s.shots);
-    for (float v : s.aim) w.F32(v);
+    for (float v : s.aim) snapshot::Direction(w, v);
     if (s.flags & kInVehicle) {
         w.Str(s.model);
         w.U8(s.seat);
         w.U8(s.keyOwner);
         w.U32(s.vehId);
-        for (float v : s.cpos) w.F32(v);
-        for (float v : s.quat) w.F32(v);
-        for (float v : s.cvel) w.F32(v);
+        for (float v : s.cpos) snapshot::Scalar(w, v, 256, 1e6f);
+        for (float v : s.quat) snapshot::Direction(w, v);
+        for (float v : s.cvel) snapshot::Scalar(w, v, 128, 1e3f);
         w.U8(s.ctlValid ? 1 : 0);
         w.U8(static_cast<uint8_t>(motion::PackSnorm8(s.steer)));
         w.U8(motion::PackUnorm8(s.power));
@@ -470,24 +470,24 @@ void AppendLine(std::string& out, size_t cap, const char* fmt, A... args) {
 bool Read(net::ByteReader& r, PlayerState& s, uint32_t& timeMs) {
     if (r.U8() != kStateVersion) return false;
     timeMs = r.U32();
-    for (float& v : s.pos) v = r.F32();
-    s.head[0] = r.F32();
-    s.head[1] = r.F32();
-    for (float& v : s.vel) v = r.F32();
+    for (float& v : s.pos) v = r.VarI32() / 256.0f;
+    s.head[0] = snapshot::Direction(r);
+    s.head[1] = snapshot::Direction(r);
+    for (float& v : s.vel) v = r.VarI32() / 128.0f;
     s.mode = r.U8();
     s.flags = r.U8();
     s.health = r.U8();
     s.weapon = r.Str(32);
     s.shots = r.U8();
-    for (float& v : s.aim) v = r.F32();
+    for (float& v : s.aim) v = snapshot::Direction(r);
     if (s.flags & kInVehicle) {
         s.model = r.Str(48);
         s.seat = r.U8();
         s.keyOwner = r.U8();
         s.vehId = r.U32();
-        for (float& v : s.cpos) v = r.F32();
-        for (float& v : s.quat) v = r.F32();
-        for (float& v : s.cvel) v = r.F32();
+        for (float& v : s.cpos) v = r.VarI32() / 256.0f;
+        for (float& v : s.quat) v = snapshot::Direction(r);
+        for (float& v : s.cvel) v = r.VarI32() / 128.0f;
         s.ctlValid = (r.U8() & 1) != 0;
         s.steer = motion::UnpackSnorm8(static_cast<int8_t>(r.U8()));
         s.power = motion::UnpackUnorm8(r.U8());
@@ -554,6 +554,8 @@ void OnState(net::PlayerId from, net::ByteReader& r) {
     rem.snaps.push_back({t, std::move(s)});
     while (rem.snaps.size() > kMaxSnaps) rem.snaps.pop_front();
     rem.lastRecv = now;
+    rem.ageMs = _session ? _session->MessageAgeMs() : -1;
+    rem.queueMs = _session ? _session->MessageQueueMs() : 0;
     ++rem.recvCount;
     ++rem.rateWindowCount;
     if (now - rem.rateWindowStart >= 2.0) {
@@ -1759,6 +1761,11 @@ void LuaError(const std::string& err) { _luaErrors = lua::ReportError("sync", "M
 
 void MainTick(lua_State* L, float dt) {
     // what the render thread received for this system so far is handed to the game now (sync trace LAT)
+    struct Handoff {
+        unsigned id, stamp;
+        double age, queue, received;
+    };
+    std::vector<Handoff> handoffs;
     latency::Applied(latency::kPlayer);
     latency::Applied(latency::kHit);
     Shared& sh = S();
@@ -1807,6 +1814,12 @@ void MainTick(lua_State* L, float dt) {
                 if (rem.snaps.empty()) continue;
                 rem.track.Update(now);  // the render clock toward its adaptive delay (net/playout.h)
                 PlayerState s = Present(rem, now);
+                if (core::trace::IsOpen() && rem.profiled != rem.recvCount) {
+                    rem.profiled = rem.recvCount;
+                    handoffs.push_back({static_cast<unsigned>(id),
+                        static_cast<uint32_t>(std::llround(rem.snaps.back().t * 1000)),
+                        rem.ageMs, rem.queueMs, rem.lastRecv});
+                }
                 if (peer_pause::Remote(static_cast<uint8_t>(id), now) == peer_pause::Quiet::Paused)
                     Freeze(sh, id, rem, s, now);
                 else if (rem.frozen)
@@ -1860,6 +1873,12 @@ void MainTick(lua_State* L, float dt) {
         LuaError(err);
         lua::SetTop(L, top);
         return;
+    }
+    if (!handoffs.empty()) {
+        const double finished = Now();
+        for (const auto& h : handoffs)
+            core::trace::Line("PLT", "from=%u sT=%u age=%.2f queue=%.2f script=%.2f", h.id, h.stamp,
+                              h.age, h.queue, (finished - h.received) * 1000);
     }
     const char* sample = lua::ToString(L, -3);
     const char* status = lua::ToString(L, -2);
@@ -1948,6 +1967,7 @@ void PlayerSync::Install() {
 
 void PlayerSync::Attach(net::Session& session) {
     _session = &session;
+    _pacer = {};
     session.On(kMsgPlayerState, &OnState);
     session.On(kMsgCarParked, &OnCarParked);
     session.On(kMsgHit, &OnHit);
@@ -2025,7 +2045,7 @@ void PlayerSync::OnPlayerLeft(net::PlayerId id) {
     core::trace::Line("PLX", "id=%u", id);
 }
 
-void PlayerSync::Tick(float dt, bool enterDown, bool aimDown) {
+void PlayerSync::Tick(float, bool enterDown, bool aimDown) {
     if (!_session) return;
     Shared& sh = S();
     const bool active = _session->IsActive();
@@ -2141,17 +2161,28 @@ void PlayerSync::Tick(float dt, bool enterDown, bool aimDown) {
                                   _session->ClockOffsetS() * 1000, rem.track.OneWay() * 1000);
             }
         }
-        // The newest sample goes out in the frame the render thread first sees it (core flushes right after this
-        // tick), at most at the state rate (a 10 % slack so a 60 fps game sends every frame at 60 Hz).
-        _sendAccum += dt;
-        if (active && sh.localValid && sh.localAt != _sentSampleAt && _sendAccum >= SendInterval() * 0.9 &&
-            Now() - sh.localAt < 1.0) {
-            _sendAccum = 0;
-            _sentSampleAt = sh.localAt;
+        const auto& v = sh.local;
+        const uint64_t edge = uint64_t(v.flags) | (uint64_t(v.mode) << 8) | (uint64_t(v.shots) << 16) |
+                              (uint64_t(v.seat) << 24) | (uint64_t(v.act.seq) << 32);
+        if (active && sh.localValid && Now() - sh.localAt < 1.0 && _pacer.Ready(sh.localAt, SendInterval(), edge)) {
             local = sh.local;
             sampleAt = sh.localAt;
             send = true;
         }
+    }
+    const auto sentMs = static_cast<uint32_t>(static_cast<uint64_t>(sampleAt * 1000));
+    if (send) {
+        net::ByteWriter w(128);
+        // stamped with the moment it was sampled (not sent): the receiver's timeline is the player's, without our
+        // sample -> send wait in it
+        Write(w, local, sentMs);
+        const double waitMs = (Now() - sampleAt) * 1000;
+        _session->Broadcast(kMsgPlayerState, w.Span(), net::Reliability::Unreliable);
+        _session->Flush();
+        if (core::trace::IsOpen())
+            core::trace::Line("TX", "sT=%u %s wait=%.2f bytes=%zu", sentMs, TraceFields(local).c_str(),
+                              waitMs, w.Size());
+        if (++_sent == 1) MC_LOG_INFO("sync: sending local state (%zu bytes)", w.Size());
     }
     for (const std::string& line : parked) {
         net::ByteWriter pw(96);
@@ -2165,6 +2196,7 @@ void PlayerSync::Tick(float dt, bool enterDown, bool aimDown) {
         net::PlayerId victim = net::kNoPlayer;
         if (active && WriteHit(hw, line, victim) && _session->FindPlayer(victim)) {
             _session->SendTo(victim, kMsgHit, hw.Span(), net::Reliability::Reliable);
+            _session->Flush();
             MC_LOG_INFO("sync: sent Hit to player %u (%s)", victim, line.c_str() + 3);
         }
     }
@@ -2224,12 +2256,6 @@ void PlayerSync::Tick(float dt, bool enterDown, bool aimDown) {
                           modelSteps > 0 ? modelWhy.c_str() : "join");
     }
     if (!send) return;
-    net::ByteWriter w(128);
-    // stamped with the moment it was sampled (not sent): the receiver's timeline is the player's, without our
-    // sample -> send wait in it
-    const uint32_t sentMs = static_cast<uint32_t>(static_cast<uint64_t>(sampleAt * 1000.0));
-    Write(w, local, sentMs);
-    if (core::trace::IsOpen()) core::trace::Line("TX", "sT=%u %s", sentMs, TraceFields(local).c_str());
     if (_haveActSeq && local.act.seq != _lastActSeq) {  // a punch / throw ... of ours goes out with this state
         ++_actsSent;
         if (_actsSent <= 40 || _actsSent % 100 == 0)
@@ -2239,12 +2265,6 @@ void PlayerSync::Tick(float dt, bool enterDown, bool aimDown) {
     }
     _lastActSeq = local.act.seq;
     _haveActSeq = true;
-    // TODO(interest): players and their cars are always relevant (Kind::Player/PlayerCar, Critical), so PlayerState
-    // stays a plain 20 Hz Broadcast. Phase-4 host-mirrored NPCs/vehicles go through net/interest.h instead: register
-    // them with an InterestManager, Tick it here at the send rate, spawn/despawn on Enter/Leave and send each peer
-    // its SendList with SendTo (docs/interest.md "Integration").
-    _session->Broadcast(kMsgPlayerState, w.Span(), net::Reliability::Unreliable);
-    if (++_sent == 1) MC_LOG_INFO("sync: sending local state (%zu bytes)", w.Size());
 }
 
 std::string PlayerSync::Model() { return LocalModelSetting(); }

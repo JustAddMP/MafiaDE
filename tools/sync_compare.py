@@ -254,6 +254,19 @@ def pct(values, p):
     return s[lo] + (s[hi] - s[lo]) * (k - lo)
 
 
+def pipeline_ms(tx, fields):
+    """Newest sample available to a successful script update, not a display timestamp."""
+    stamp = num(fields.get("sT"))
+    if stamp not in tx:
+        return None
+    wait = num(tx[stamp][1].get("wait"))
+    age, queue, script = (num(fields.get(key)) for key in ("age", "queue", "script"))
+    if any(v is None or not (0 <= v < float("inf")) for v in (wait, age, queue, script)):
+        return None
+    # The transport queue is already included in the session's send-to-handler age.
+    return wait + age + script, queue + script
+
+
 def stats_line(values, unit="m"):
     if not values:
         return "no samples"
@@ -686,6 +699,13 @@ def compare(sender, receiver, args, worst):
     player_lat = [(t, f) for t, f in receiver.records["LAT"] if f.get("sys") == "player"
                   and num(f.get("from")) == sid and f.get("held") != "1" and in_session(t)]
     starts = [t for t, f in receiver.records["JN"] if f.get("ev") == "begin" and in_session(t)]
+    stages = [pipeline_ms(tx, f) for t, f in receiver.records["PLT"]
+              if num(f.get("from")) == sid and in_session(t)]
+    matched = [pair for pair in stages if pair is not None]
+    if matched:
+        print("  sample to Lua completion (estimate, %d/%d matched): %s" %
+              (len(matched), len(stages), stats_line([v[0] for v in matched], "ms")))
+        print("  transport enqueue to Lua completion: %s" % stats_line([v[1] for v in matched], "ms"))
     for field, label, unit in (("wait", "sample to dispatch", "ms"), ("bytes", "state payload", "bytes")):
         values = [num(tx[k][1][field]) for k in sent_in if num(tx[k][1].get(field)) is not None]
         if values:

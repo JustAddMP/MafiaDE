@@ -48,6 +48,9 @@ PedStates / PedSpawn / PedGone / PedDeath / PedKill (0x0280-0x0284); retired: Np
 (0x0420); WorldEnv gets an optional trailing u32 sampleMs; the PlayerState pose byte gets bits 3-5 (swimming, under
 water, motorbike) without a format change.
 
+0.17.2 (development, session build 1702) requires matching peers. PlayerState v5 compresses
+vectors, and nearby traffic uses 0x0228. Core stays on protocol 9.
+
 0.17.1 (`modVersion` 0.17.1, session build 1701; core 0.14.1, `kProtocolVersion` stays 9): no message changed,
 not playable with 0.17.0 (build 1700 is rejected in the handshake with the version mismatch message; the seat,
 car and save fixes of CHANGELOG 0.17.1 change what both sides expect of each other).
@@ -111,7 +114,7 @@ Code: `src/game/player_sync.{h,cpp}` (C++: wire format, buffering, interpolation
 
 | App id | Name | Dir | Channel | Body |
 |---|---|---|---|---|
-| 0x0100 | PlayerState | every peer -> everyone (`Broadcast`; the host relays guest states) | U, 60 Hz (0.9.0; was 20) | see below |
+| 0x0100 | PlayerState | every peer -> everyone (`Broadcast`; the host relays guest states) | U, up to 120 Hz plus discrete changes | see below |
 | 0x0101 | CarParked | last driver -> everyone (`Broadcast`) | R | u8 keyOwner, u32 vehId, str model, f32 x, y, z, f32 qx, qy, qz, qw, u8 flags (0.15: bit 0 the car is destroyed; read as 0 when missing, older builds ignore it) |
 | 0x0102 | PlayerModel | every peer -> everyone (`Broadcast`) | R | str model, str look |
 | 0x0103 | PeerPaused | every peer -> everyone (`Broadcast`) | R | u8 flags (bit0 paused), u8 reason (0 resumed, 1 no script tick, 2 the game's paused tick only), u32 ms paused so far (on the resume: how long it lasted). 0.16.0; see "A paused game" below |
@@ -119,14 +122,16 @@ Code: `src/game/player_sync.{h,cpp}` (C++: wire format, buffering, interpolation
 | 0x0105-0x0107 | reserved (player sync events, sync architecture package `players`) | | | |
 | 0x0108-0x01FF | reserved (phase 3 events) | | | |
 
-PlayerState body (56 bytes on foot + weapon name, ~139 bytes in a car):
+PlayerState v5 carries a complete sample in each datagram. Positions and velocities use
+signed zigzag varints (vi), rounded to 1/256 m and 1/128 m/s respectively. Heading,
+aim and quaternion components are signed 16-bit values scaled by 16383.
 
 ```
-u8  version (4; 0.13.0, was 3)
+u8  version (5)
 u32 senderTimeMs          sender's monotonic clock (QueryPerformanceCounter), for interpolation only
-f32 x, y, z               player position (world metres)
-f32 hx, hy                heading, unit vector in the ground plane
-f32 vx, vy, vz            velocity (m/s; on foot differentiated from positions, in a car the car's GetSpeed())
+vi  x, y, z               player position (world metres)
+i16 hx, hy                heading, unit vector in the ground plane
+vi  vx, vy, vz            velocity (m/s; on foot differentiated from positions, in a car the car's GetSpeed())
 u8  mode                  0 idle, 1 walk, 2 run, 3 sprint (from the speed; sprint also when IsSprinting())
 u8  flags                 bit0 in vehicle, bit1 crouch, bit2 sprint, bit3 aim (aim input held with a gun in hand),
                           bit4 reload (IsReloading(), or for 1 s after the clip was refilled),
@@ -135,15 +140,15 @@ u8  flags                 bit0 in vehicle, bit1 crouch, bit2 sprint, bit3 aim (a
 u8  health                p.health (0..100)
 str weapon                weapon in hand (InventoryGetSelected), "" = none
 u8  shots                 shots fired so far, mod 256 (from drops of the ammo in the clip); a change = new shots
-f32 ax, ay, az            aim direction: the player camera's direction, unit vector
+i16 ax, ay, az            aim direction: the player camera's direction, unit vector
 -- only when flags bit0:
 str model                 vehicle model name (GetVehicleModelName, e.g. "smith_v12")
 u8  seat                  0 = driver, 1..3 passengers, 9 = getting in/out (no seat yet: claims nothing)
 u8  keyOwner              car key, part 1: id of the player who first drove this car
 u32 vehId                 car key, part 2: the car's entity GUID on keyOwner's game
-f32 cx, cy, cz            car position
-f32 qx, qy, qz, qw        car rotation (quaternion, GetRot: v.x v.y v.z s)
-f32 cvx, cvy, cvz         car velocity
+vi  cx, cy, cz            car position
+i16 qx, qy, qz, qw        car rotation (quaternion, GetRot: v.x v.y v.z s)
+vi  cvx, cvy, cvz         car velocity
 u8  ctlValid              0.13.0: bit0 = the controls below were read (seat 0 only; docs/re-notes.md 9)
 i8  steer                 steering wish -1..1 (x127), as the car stores it (after SetSteer's response curve)
 u8  power                 throttle 0..1 (x255)
@@ -226,15 +231,16 @@ the "now" lead is the playout delay **plus the one-way trip** (rtt / 2 of the se
 clock's offset contains the smallest one-way delay, so without it the copies trailed by ~14 ms, 0.35 m at 25 m/s),
 and it may move a position up to **4 m** (was 1.5 m: a car at 30 m/s is 1.5 m ahead after 50 ms).
 
-Since 0.9.0 a game sends its state up to 60 times a second (`net_state_hz`, 10..120; at most once per frame, so a game
-running in the background at 20 fps sends 20) and receivers render it **50 ms in the past** (`net_interp_ms`, 0..500;
-before 0.9.0: 20 Hz and 100 ms): `renderTime = now - offset - 0.05`, where `offset = localReceiveTime - senderTime` is tracked as a running minimum
-(slowly relaxed upward, 1 % per message, to follow drift). Between two snapshots everything is lerped (heading
-renormalised, car quaternion nlerp with sign fix, discrete fields from the nearer one); past the newest snapshot the
-position is extrapolated with the velocity for at most 250 ms, then held. Old/duplicate snapshots (sender time not
-newer) are dropped, so loss and reordering need no reliability. The interpolated position is then moved forward
-along its velocity by the same 50 ms (at most 1.5 m; player and car), so what is shown is where the player is now,
-not where he was 50 ms ago.
+PlayerState uses a sample clock with a default 120 Hz ceiling (`net_state_hz`, 10..120).
+There is at most one send per fresh game sample. Changes in flags, gait, shots, seat or action
+sequence bypass the interval. A pause leaves no backlog. PlayerState and Hit flush immediately.
+
+Playout starts at 25 ms (`net_interp_ms`, 0..500). It adapts to the sender interval and
+lateness percentile with a 2 ms margin, shrinking at up to 60 ms per second. Velocity
+lead covers the playout delay and estimated one-way time. A horizontal acceleration
+term is limited to 100 ms and skipped on discontinuities. The local engine remains
+authoritative for its own inputs. Car correction tightens after driving at 3 m/s,
+then returns to the rest settings below 1.5 m/s.
 
 **Measured (0.9.0, two games on one PC, with the position trace that docs/sync-trace.md replaced in 0.14.0):** the network
 part (the target the puppet is steered to vs. where the player really is) was 0.11 m on average and 0.47 m at most
@@ -449,7 +455,7 @@ aliases (a newer version's, a typo) are shown as that default.
 Fire, aim, crouch, reload: a receiver turns `aim` (or a new shot, kept for 1 s as hip fire) into
 `DbgTesting_AimAtDir(ax, ay, az)` on the puppet, fires one real shot per new `shots` count (trigger press/release, at
 most a few per tick; a far backlog is skipped), `crouch` into `SetStalkMove`, and a rising `reload` into a reload
-press. Shots are not separate messages: they ride on the player state (60 Hz), so a lost packet only delays them by a frame or two.
+press. Shots are not separate messages: they ride on the player state (a shot bypasses the send interval), so a lost packet only delays them by a frame or two.
 
 ### A paused game (PeerPaused 0x0103; 0.16.0, NOT checked in game)
 
@@ -839,19 +845,19 @@ reused, and are neither sent nor read:
 |---|---|---|---|---|
 | 0x0220 | TrafficSpawn | host -> one guest (`SendTo`) | R | u8 n (at most 16), then n x: u16 net, u8 kind (0 traffic, 1 police), str model, i16 color1 color2 (`GetColor(1)` / `GetColor(2)`, -1 unknown), str plate ("" unknown), f32 x y z, u32 quat (smallest three), i16 vx vy vz (1/100 m/s), u8 flags |
 | 0x0221 | TrafficDespawn | host -> one guest (`SendTo`) | R | u8 n, then n x u16 net |
-| 0x0222 | TrafficStates | host -> one guest (`SendTo`) | U, up to 20 Hz per car | u32 ms (the host's clock), f32 origin x y z, u8 n (at most 40: 897 bytes), then n x 22 bytes: u16 net, i16 x y z (1/32 m from the origin, +-1023 m), i16 vx vy vz (1/100 m/s), u32 quat, i8 steer (x127), u8 power, u8 brake (x255), u8 flags |
+| 0x0222 / 0x0228 | TrafficStates | host -> one guest (`SendTo`) | U, up to 20 Hz per car | u32 ms (the host's clock), f32 origin x y z, u8 n (at most 40: 897 bytes), then n x 22 bytes: u16 net, i16 x y z (1/32 m from the origin, +-1023 m), i16 vx vy vz (1/100 m/s), u32 quat, i8 steer (x127), u8 power, u8 brake (x255), u8 flags |
 | 0x0223 | TrafficBump | a guest -> host (`SendToHost`) | R | u16 net, f32 error (m), f32 copySpeed, f32 hostSpeed (his copy of a host car was knocked off) |
 | 0x0224-0x0227 | TrafficSpawn2 / TrafficDespawn2 / TrafficStates2 / TrafficBump2 | **retired** (Unreleased) | - | 0.16.0: a guest's own traffic (u8 authority, then the 0x0220-0x0223 body), guest -> guest through core's relay. Neither sent nor read any more (no handler, no name, no lane or priority); the ids stay reserved and are never reused |
 
 **The host's game owns all ambient traffic and police cars** (docs/host-authority.md; Unreleased). A guest's game reads
-0x0220-0x0222 only from the host, the host reads 0x0223 only from a guest; everything else (a guest's TrafficSpawn /
+0x0220-0x0222 and 0x0228 only from the host, the host reads 0x0223 only from a guest; everything else (a guest's TrafficSpawn /
 States to the host, another guest's cars or bumps, the host's own messages back) is ignored and counted
 (`game/traffic_model.h` `Route()`, logged `traffic: message 0x022x from player N ignored`, `TRH ignored`). Only the
 host's game runs an authority (`RunsAuthority`: `AuthorityTraffic` exists on the host only); a guest's game only shows
-copies (`ShowsCopies`) and sends nothing but TrafficBump. The latency trace counts 0x0222 as "traffic", 0x0220 /
-0x0221 / 0x0223 as "traffic-event"; 0x0222 is sent with the Bulk priority. The version stays 0.16.x on the branch
-(docs/host-authority.md D7): a 0.16.0 guest still connects, his own cars (0x0224-0x0227) go unread and he still shows
-the host's; a 0.16.0 host gets no traffic from a new guest (none is sent). Mixed versions are not supported.
+copies (`ShowsCopies`) and sends nothing but TrafficBump. The latency trace counts 0x0222 and 0x0228 as traffic.
+For each guest, cars within 30 m are sent first in separate Normal packets (0x0228).
+Other cars use Bulk packets (0x0222). Spawn, despawn and bump are traffic events.
+IDs 0x0224 through 0x0227 remain retired.
 
 - **The host is the authority for all traffic.** His Lua glue (`traffic_sync.lua`) scans the car table once a second
   and reports, 20 times a second while a guest is in the world, his traffic cars within 380 m of any guest (his
@@ -1418,7 +1424,7 @@ Sessions take up to 4 players (host + 3 guests, core `kMaxPlayers`). What change
 | Name tags, map markers | one per other player (tests/map_markers_test.cpp "3 others"); two players in one car have their markers at the car |
 | Reconnect banner | every dropped player's name, the longest wait |
 
-Bandwidth with 4 players (estimates from the per-message sizes above, host upstream): PlayerState ~60-140 B x 60 Hz
+Historical 60 Hz bandwidth with 4 players (estimates from the per-message sizes above, host upstream): PlayerState ~60-140 B x 60 Hz
 per player, the host sends his own and relays two others' to each guest: ~3 x 3 x 6 KB/s = ~55 KB/s in cars; NpcStates
 ~45 B x 48 x 10 Hz = ~22 KB/s per guest (broadcast; since 0.16.0: NpcStates2 by interest, <= 8 KB/s per guest); traffic up to 40 KB/s per guest (its budget). Worst case ~3 x (18 + 22 + 22 + 40) = ~300
 KB/s up from the host, ~100 KB/s down to each guest; the relay limit per guest (`net_budget_kbps`, 1024 KB/s) is far
