@@ -29,7 +29,9 @@ seen on the other's game:
 
 --csv DIR writes the lined-up time series (one file per player and kind) for plotting.
 --check prints every sync target of docs/sync-architecture.md section 4 with PASS / FAIL / no data (exit code 1 when
-one fails), per direction where it applies.
+one fails), per direction where it applies. --require foot|drive|seated-rejoin|release also rejects missing
+scenario evidence (exit 2). --profile stress requires 40 ms, jitter 15 ms and 2 percent loss with --require.
+Use --profile archive only for the 0.02 percent historical run.
 Only the Python standard library is used.
 """
 import argparse
@@ -97,10 +99,16 @@ def record(metric, value, who=""):
     METRICS.append((metric, float(value), who))
 
 
-def check():
+STRESS_LIMITS = {"lat.player.p95": 100, "seat.flips_per_min": 2}
+RIDES = {}
+
+
+def check(profile="default"):
     section("Sync targets (docs/sync-architecture.md section 4)")
     failed = 0
     for metric, (op, limit, what) in TARGETS.items():
+        if profile in ("stress", "archive"):
+            limit = STRESS_LIMITS.get(metric, limit)
         vals = [(v, who) for m, v, who in METRICS if m == metric]
         if not vals:
             print("  %-22s no data       %s" % (metric, what))
@@ -115,7 +123,7 @@ def check():
             failed += 0 if ok else 1
             print("  %-22s %-4s %9.2f  (%s)  %s%s" % (metric, "PASS" if ok else "FAIL", v, lim, what,
                                                       ("  [" + who + "]") if who else ""))
-    print("  %d failed" % failed)
+    print("  %d numeric targets failed" % failed)
     return failed
 
 
@@ -385,6 +393,12 @@ def compare(sender, receiver, args, worst):
     if stamps:
         lo, hi = min(stamps) - 1.0, max(stamps) + 1.0
         pup = [(t, f) for t, f in pup if lo <= to_sender(t) <= hi]
+    # PUP rT is the predicted target time, not the age of the last received snapshot.
+    # Report target alignment and game report age separately from LAT dispatch.
+    projected = [1000 * to_sender(t) - num(f["rT"]) for t, f in pup if num(f.get("rT")) is not None]
+    observed = [1000 * num(f["age"]) for _, f in pup if num(f.get("age"), -1) >= 0]
+    if projected and observed:
+        print("  target lag p95 %.1fms, last game report age p95 %.1fms" % (pct(projected, 95), pct(observed, 95)))
     by_gait = defaultdict(list)
     errs_ctl, errs_true, rows = [], [], []
     confusion = Counter()
@@ -665,7 +679,31 @@ def compare(sender, receiver, args, worst):
         print("  seat notes: %d (put-backs inside the car: %d), first ones:" % (len(seatnotes), backs))
         for t, s in seatnotes[:4]:
             print("    %s %s" % (receiver.wall(t), s.split("sync: ", 1)[-1][:150]))
-    seat_flips([(t, f) for t, f in pr if not stamps or lo <= to_sender(t) <= hi], who)  # (his trace's span only)
+    def in_session(t):
+        return not stamps or lo <= to_sender(t) <= hi
+
+    # Restrict the long-lived host trace to the guest segment being compared.
+    player_lat = [(t, f) for t, f in receiver.records["LAT"] if f.get("sys") == "player"
+                  and num(f.get("from")) == sid and f.get("held") != "1" and in_session(t)]
+    starts = [t for t, f in receiver.records["JN"] if f.get("ev") == "begin" and in_session(t)]
+    if player_lat:
+        starts.append(player_lat[0][0])
+        for early in (True, False):
+            bucket = [f for t, f in player_lat if any(0 <= t - t0 < 10 for t0 in starts) == early]
+            if bucket:
+                print("  LAT %s %s (%d samples): %s" % (who, "first 10s" if early else "steady", len(bucket),
+                      ", ".join("%s p95 %.1fms" % (k, pct([num(f[k]) for f in bucket if num(f.get(k)) is not None], 95))
+                                for k in ("age", "hand", "apply"))))
+    events = [f for t, f in receiver.records["BKS"] if in_session(t) and num(f.get("id")) == sid]
+    paired = [(t, f) for t, f in pr if in_session(t)]
+    seat_flips(paired, who, events)
+    # Same receiver clock for local TX and observed remote PR. Never infer occupancy across a gap.
+    local = Series([(t, (f.get("car", "-"), f.get("seat", "-"))) for t, f in receiver.records["TX"]])
+    conflicts = sum(1 for t, f in paired if f.get("seat") == "0" and f.get("veh") not in (None, "-", "nil")
+                    and f.get("seated") == "1" and local.nearest(t, within=0.05) == (f["veh"], "0"))
+    RIDES[who]["double_driver"] = conflicts
+    if conflicts:
+        print("    %d simultaneous driver observations" % conflicts)
     rides = [(t, s) for t, s in receiver.logs if "ride along:" in s]
     for t, s in rides[:4]:
         print("  ride along: %s %s" % (receiver.wall(t), s.split("ride along: ", 1)[-1][:150]))
@@ -674,44 +712,124 @@ def compare(sender, receiver, args, worst):
         print("  car note: %s" % s.split("sync: ", 1)[-1][:160])
 
 
-def seat_flips(pr, who):
-    """A puppet off its seat and put back while its player sat on (the 0.17.0 one-PC runs: on and off a motorbike ten
-    times a second): the PR records' `ejects` counter going up while `veh` stays the same, left out the first and the
-    last SETTLE s of each stay in one vehicle (getting on and off), per minute of steady riding."""
-    SETTLE = 2.0
-    stays, cur = [], None  # [veh, t0, t1, [(t, ejects, bike)]]
+def seat_flips(pr, who, events=()):
+    """Split PR rows on seat changes and trace gaps. Keep short rides in entry statistics."""
+    stays, cur = [], None
+    missing = 0
+    incomplete = 0
     for t, f in pr:
-        veh = f.get("veh", "nil")
-        if veh in ("nil", "-", None):
+        key = (f.get("veh"), f.get("seat"))
+        if key[0] in ("nil", "-", None) or key[1] == "9":
             cur = None
             continue
-        if cur is None or cur[0] != veh:
-            cur = [veh, t, t, []]
-            stays.append(cur)
-        cur[2] = t
-        cur[3].append((t, int(num(f.get("ejects"), 0)), f.get("bike") == "1"))
-    flips = {"bike": 0, "car": 0}
-    secs = {"bike": 0.0, "car": 0.0}
-    for veh, t0, t1, rows in stays:
-        kind = "bike" if any(b for _, _, b in rows) else "car"
-        lo, hi = t0 + SETTLE, t1 - SETTLE
-        if hi <= lo:
+        if any(f.get(k) not in ("0", "1") for k in ("seated", "bike", "perch", "hid", "wrong")):
+            incomplete += 1
+        e = num(f.get("ejects"))
+        if e is None or not math.isfinite(e) or e < 0 or not e.is_integer() or key[1] is None:
+            missing += 1
+            cur = None
             continue
-        secs[kind] += hi - lo
-        prev = None
-        for t, e, _ in rows:
-            if t < lo or t > hi:
-                prev = e if t < lo else prev
-                continue
-            if prev is not None and e > prev:
-                flips[kind] += e - prev
-            prev = e
-    total = secs["bike"] + secs["car"]
-    if total <= 0:
-        return
-    print("    seat flips while he sat on steadily: bike %d in %.0f s, car %d in %.0f s (the first / last %.0f s of a stay "
-          "left out)" % (flips["bike"], secs["bike"], flips["car"], secs["car"], SETTLE))
-    record("seat.flips_per_min", (flips["bike"] + flips["car"]) / (total / 60.0), who)
+        if not cur or cur[0] != key or not 0 <= t - cur[1][-1][0] <= 1 or e < cur[1][-1][1]:
+            cur = (key, [])
+            stays.append(cur)
+        cur[1].append((t, int(e), f))
+
+    counts = Counter()
+    delays = []
+    for (veh, seat), rows in stays:
+        kind = "bike" if any(f.get("bike") == "1" for _, _, f in rows) else "car"
+        start, end = rows[0][0], rows[-1][0]
+        counts[kind] += 1
+        counts["front"] += kind == "car" and seat == "1"
+        if rows[-1][2].get("wrong") == "1":
+            counts["stale"] += 1
+        counts["longest_" + kind] = max(counts["longest_" + kind], end - start)
+        counts["steady"] += max(0, end - start - 4)
+        confirmed = next((t for t, _, f in rows if f.get("seated") == "1" and
+                          f.get("perch") != "1" and (kind == "bike" or f.get("sown") == "ours")), None)
+        if confirmed is not None:
+            delays.append(confirmed - start)
+            counts["front_confirmed"] += kind == "car" and seat == "1"
+            counts["bike_confirmed"] += kind == "bike"
+        counts["unconfirmed"] += confirmed is None
+        counts["early_failure"] += any(e > 0 for t, e, _ in rows if t <= start + 2)
+        counts["ejections"] += rows[-1][1]
+        for (prev_t, prev, f), (t, e, _) in zip(rows, rows[1:]):
+            if start + 2 <= t <= end - 2:
+                counts["flips"] += e - prev
+            if f.get("hid") == "1" and f.get("seated") == "1":
+                counts["hidden_seated"] += t - prev_t
+            for field in ("hid", "perch", "wrong"):
+                if f.get(field) == "1":
+                    counts[field] += t - prev_t
+    counts["missing"] = missing
+    counts["incomplete"] = incomplete
+    counts["off_events"] = sum(f.get("ev") == "off" for f in events)
+    counts["perch_events"] = sum(f.get("ev") == "perch" for f in events)
+    RIDES[who] = counts
+    print("  seats %s: %d rides, %d front, %d bike, %d early ejections (rides), %d unconfirmed, "
+          "%d total ejections, %d missing counters, confirmation p95 %s" % (
+              who, len(stays), counts["front"], counts["bike"], counts["early_failure"],
+              counts["unconfirmed"], counts["ejections"], missing,
+              "%.2f s" % pct(delays, 95) if delays else "n/a"))
+    print("    hidden %.2fs, perched %.2fs, wrong car %.2fs, BKS off %d / perch %d, %d flips in %.2fs steady" % (
+        counts["hid"], counts["perch"], counts["wrong"], counts["off_events"], counts["perch_events"],
+        counts["flips"], counts["steady"]))
+    print("    confirmed seated but hidden %.2fs" % counts["hidden_seated"])
+    if incomplete:
+        print("    %d rows lack complete physical-seat telemetry" % incomplete)
+    if counts["steady"] > 0 and not missing:
+        record("seat.flips_per_min", 60 * counts["flips"] / counts["steady"], who)
+
+
+def coverage(scenario, profile, traces):
+    required = {(metric, who) for metric, value, who in METRICS if math.isfinite(value)}
+    gaps = []
+    if {tr.role for tr in traces} != {"host", "guest"}:
+        gaps.append("need a host and a guest")
+    for tr in traces:
+        sim = next((f for _, f in tr.records["SES"] if f.get("part") == "netsim"), {})
+        observed = tuple(num(sim.get(k)) for k in ("latency", "jitter", "loss", "dup"))
+        if profile in ("stress", "archive"):
+            # net_sim.h takes percentage points. The October recordings used 0.02%, not 2%.
+            expected = (40, 15, 2 if profile == "stress" else 0.02, 0)
+            if sim.get("on") != "1" or sim.get("udp") != "1" or observed != expected:
+                gaps.append(tr.role + " missing " + profile + " profile")
+        elif sim.get("on") == "1" and observed != (8, 2, 0, 0):
+            gaps.append(tr.role + " unexpected simulation profile")
+        if ("lat.player.p95", "on " + tr.role) not in required:
+            gaps.append(tr.role + " player latency")
+    for who in ("host on guest", "guest on host"):
+        metrics = []
+        if scenario in ("foot", "release"):
+            metrics.extend(("foot.p95", "foot.shown"))
+        if scenario in ("drive", "release"):
+            metrics.extend(("seat.flips_per_min", "car.p95", "car.speed_ratio"))
+        for metric in metrics:
+            if (metric, who) not in required:
+                gaps.append(who + " " + metric)
+        if scenario in ("drive", "release"):
+            stats = RIDES.get(who, Counter())
+            if scenario == "release" and stats["incomplete"]:
+                gaps.append(who + " incomplete physical-seat telemetry")
+            minima = {"steady": 5} if scenario == "drive" else {
+                "front_confirmed": 20, "bike_confirmed": 20, "longest_car": 120, "longest_bike": 120}
+            for name, minimum in minima.items():
+                if stats[name] < minimum:
+                    gaps.append("%s %s %.2f < %s" % (who, name, stats[name], minimum))
+    if scenario == "seated-rejoin":
+        seat = RIDES.get("host on guest", Counter())
+        if seat["steady"] < 5 or not seat["car"] or seat["missing"] or seat["incomplete"]:
+            gaps.append("host seat after rejoin")
+        if not any(m == "join.complete_s" for m, _ in required):
+            gaps.append("completed guest join")
+    if scenario == "release":
+        if profile == "archive":
+            gaps.append("historical 0.02% simulation cannot qualify for release")
+        for metric in ("traffic.true_p95", "traffic.shown", "npc.p95", "ped.coverage", "session.mismatch"):
+            if not any(m == metric for m, _ in required):
+                gaps.append(metric)
+    return gaps
 
 
 def players(sender, receiver):
@@ -2310,7 +2428,11 @@ def main():
     ap.add_argument("--worst", type=int, default=10, help="how many worst moments to list (default 10)")
     ap.add_argument("--check", action="store_true",
                     help="compare with the sync targets (docs/sync-architecture.md section 4); exit 1 on a failure")
+    ap.add_argument("--profile", choices=("default", "stress", "archive"), default="default")
+    ap.add_argument("--require", choices=("foot", "drive", "release", "seated-rejoin"), help="require scenario coverage, exit 2 if incomplete")
     args = ap.parse_args()
+    METRICS.clear()
+    RIDES.clear()
     a, b = Trace(args.traces[0]), Trace(args.traces[1])
     for x, y in ((a, b), (b, a)):  # a game names the other players; its own name comes from the other trace
         if x.local not in x.players and x.local in y.players:
@@ -2374,8 +2496,27 @@ def main():
             print("  %6.2f m  %-7s %s  (receiver %s, sender %s) %s" % (e, kind, label.split(" on ")[0], wr, ws, note))
             if len(shown) >= args.worst:
                 break
-    if args.check:
-        return 1 if check() else 0
+    if args.check or args.require:
+        print("Checking profile %s" % args.profile)
+        failed = check(args.profile)
+        if args.require:
+            gaps = coverage(args.require, args.profile, (a, b))
+            if args.require in ("release", "seated-rejoin"):
+                for who, stats in RIDES.items():
+                    if stats["double_driver"]:
+                        print("FAIL %s: %d simultaneous driver observations" % (who, stats["double_driver"]))
+                        failed += 1
+                    if stats["hidden_seated"] > 0:
+                        print("FAIL %s: %.2fs hidden while seated" % (who, stats["hidden_seated"]))
+                        failed += 1
+                    if stats["stale"] or stats["unconfirmed"]:
+                        print("FAIL %s: %d rides ended in wrong car, %d never confirmed" %
+                              (who, stats["stale"], stats["unconfirmed"]))
+                        failed += 1
+            if gaps:
+                print("INCOMPLETE: " + ", ".join(gaps))
+                return 2
+        return int(bool(failed))
     return 0
 
 

@@ -1,0 +1,196 @@
+"""Run from the repo root with python -B tests/test_sync_review.py. Lua tests require lupa."""
+from collections import defaultdict
+from contextlib import redirect_stdout
+from io import StringIO
+from pathlib import Path
+import runpy
+import sys
+from types import SimpleNamespace
+import unittest
+
+root = Path(__file__).resolve().parents[1]
+sync = SimpleNamespace(**{k: v for k, v in runpy.run_path(str(root / "tools/sync_compare.py")).items()
+                          if not k.startswith("__")})
+sys.path.insert(0, str(root / "out/test-python"))
+
+
+class Coverage(unittest.TestCase):
+    def setUp(self):
+        sync.METRICS.clear()
+        sync.RIDES.clear()
+        self.traces = [SimpleNamespace(role=r, records=defaultdict(list)) for r in ("host", "guest")]
+
+    def ride(self, times, change=999, missing=False):
+        rows = [(t, dict(veh="A", seat="1", seated="1", sown="ours",
+                         ejects=None if missing else str(int(t >= change)))) for t in times]
+        with redirect_stdout(StringIO()):
+            sync.seat_flips(rows, "host on guest")
+        return sync.RIDES["host on guest"]
+
+    def test_empty_or_single_direction(self):
+        self.assertTrue(sync.coverage("drive", "default", self.traces))
+        self.ride(range(12))
+        self.assertIn("guest on host seat.flips_per_min", sync.coverage("drive", "default", self.traces))
+
+    def test_recorded_late_seating(self):
+        recording = (root / "tests/seat-recording.trace").read_text().splitlines()
+        rows = [(float(r.split()[0]), sync.parse_fields(r.split(" PR ")[1])) for r in recording]
+        with redirect_stdout(StringIO()):
+            sync.seat_flips(rows, "guest view")
+        counts = sync.RIDES["guest view"]
+        self.assertEqual(counts["ejections"], 4)
+        self.assertGreater(counts["hidden_seated"], 3)
+
+    def test_short(self):
+        self.assertEqual(self.ride(range(4), 2)["early_failure"], 1)
+        self.assertFalse(sync.METRICS)
+
+    def test_clean(self):
+        self.assertEqual(self.ride(range(9))["steady"], 4)
+        self.assertEqual(sync.METRICS[0][1], 0)
+
+    def test_ejection(self):
+        self.ride(range(9), 4)
+        self.assertEqual(sync.METRICS[0][1], 15)
+
+    def test_interrupted(self):
+        self.assertEqual(self.ride([0, 1, 2, 40, 41, 42])["steady"], 0)
+        self.assertFalse(sync.METRICS)
+
+    def test_missing(self):
+        self.assertEqual(self.ride(range(10), missing=True)["missing"], 10)
+        self.assertFalse(sync.METRICS)
+
+    def test_loss_is_percent(self):
+        for tr in self.traces:
+            tr.records["SES"].append((0, dict(part="netsim", on="1", udp="1", latency="40",
+                                              jitter="15", loss="0.02", dup="0")))
+        self.assertIn("host missing stress profile", sync.coverage("drive", "stress", self.traces))
+        self.assertNotIn("host missing archive profile", sync.coverage("drive", "archive", self.traces))
+        for tr in self.traces:
+            tr.records["SES"][0][1]["loss"] = "2.00"
+        self.assertNotIn("host missing stress profile", sync.coverage("drive", "stress", self.traces))
+
+    def test_profiles(self):
+        sync.record("lat.player.p95", 80, "on guest")
+        with redirect_stdout(StringIO()):
+            self.assertEqual(sync.check("stress"), 0)
+            self.assertEqual(sync.check(), 1)
+        self.assertIn("host missing stress profile", sync.coverage("foot", "stress", self.traces))
+
+
+    def test_full_release(self):
+        for tr in self.traces:
+            sync.record("lat.player.p95", 22, "on " + tr.role)
+        for metric in ("traffic.true_p95", "traffic.shown", "npc.p95", "ped.coverage", "session.mismatch"):
+            sync.record(metric, 0)
+        for who in ("host on guest", "guest on host"):
+            for metric in ("foot.p95", "foot.shown", "car.p95", "car.speed_ratio"):
+                sync.record(metric, 1, who)
+            rows = []
+            for n in range(40):
+                for t in range(121 if n in (0, 20) else 6):
+                    rows.append((n * 130 + t, dict(veh=str(n), seat="1" if n < 20 else "0",
+                                sown="ours", bike=str(int(n >= 20)), hid="0", wrong="0", perch="0",
+                                seated="1", ejects="0")))
+            with redirect_stdout(StringIO()):
+                sync.seat_flips(rows, who)
+        self.assertFalse(sync.coverage("release", "default", self.traces))
+        sync.RIDES["guest on host"]["bike_confirmed"] -= 1
+        self.assertTrue(sync.coverage("release", "default", self.traces))
+
+    def test_perch_is_not_a_seat(self):
+        with redirect_stdout(StringIO()):
+            sync.seat_flips([(t, dict(veh="B", seat="0", bike="1", seated="1", ejects="0",
+                             perch="1", hid="0", wrong="0")) for t in range(9)], "test",
+                            [{"ev": "perch"}, {"ev": "off"}])
+        counts = sync.RIDES["test"]
+        self.assertEqual((counts["perch"], counts["bike_confirmed"], counts["unconfirmed"]), (8, 0, 1))
+        self.assertEqual((counts["off_events"], counts["perch_events"]), (1, 1))
+
+    def test_wrong_car_and_hidden_time(self):
+        with redirect_stdout(StringIO()):
+            sync.seat_flips([(t, dict(veh="A", seat="1", bike="0", seated="0", ejects="0",
+                             perch="0", hid="1", wrong="1")) for t in range(6)], "test")
+        counts = sync.RIDES["test"]
+        self.assertEqual((counts["wrong"], counts["hid"], counts["stale"]), (5, 5, 1))
+
+
+class SeatAdapter(unittest.TestCase):
+    def test_actual_lua(self):
+        from lupa.lua51 import LuaRuntime
+        lua = LuaRuntime()
+        source = (root / "src/game/player_sync.lua").read_text(encoding="utf8")
+        lua.compile(source)
+        adapter = source[source.index("local RESEAT_FAST"):source.index("function M.SeatDriverNow")]
+        adapter = source[source.index("function M.Hide("):source.index("function M.GetOut(")] + adapter
+        bike = source[source.index("function M.OnBike"):source.index("function M.VCall")]
+        bike += source[source.index("function M.SeatBike"):source.index("function M.PerchStart")]
+        lua.execute("""
+        M = {now=0, KeyOf=function() return nil end, WantsBrain=function() return false end}
+        function valid(v) return v ~= nil end
+        function same(a,b) return a and b and a==b end
+        function guidNum(v) return 10 end
+        function log() end
+        function trace() end
+        function try(name,f,...) return f(...) end
+        local ANIM_WAIT=4
+        """ + adapter + bike + """
+        local so = {calls=0, exits=0}
+        function so:ShowModel(show) self.visible=show end
+        function so:SetPhysState() error("seat confirmation must preserve physics") end
+        function so:GetOwner() return self.owner end
+        function so:GetOnVehicle(car,seat,animate)
+          assert(seat==2 and not animate)
+          self.calls=self.calls+1
+        end
+        function so:GetOutCarFast(car) self.exits=self.exits+1; self.owner=nil end
+        local car = {GetSeatOwner=function(self) return self.occ end}
+        local pp={so=so, seat=1, vkey="A", id=1, brain=true}
+        local c={ent=car}
+        M.ResetSeat(pp,"A/1",car)
+        M.Seat(pp,c)
+        assert(so.calls==1 and not pp.seated)
+        M.now=0.05
+        M.Seat(pp,c)
+        assert(so.calls==1)
+        pp.hidden=true
+        so.owner=car; car.occ=so
+        M.Seat(pp,c)
+        assert(pp.seated and pp.seatStatus=="confirmed" and so.visible and not pp.hidden)
+        local b={GetSeatOwner=car.GetSeatOwner}
+        pp.vkey="B"; c.ent=b
+        M.ResetSeat(pp,"B/1",b)
+        M.Seat(pp,c)
+        assert(so.exits==1 and so.calls==1 and not pp.seated)
+        b.occ={}
+        M.Seat(pp,c)
+        assert(so.calls==1 and pp.seatStatus=="blocked")
+        b.occ=nil
+        M.Seat(pp,c)
+        assert(so.calls==2)
+        M.ResetSeat(pp,nil,nil)
+        assert(not pp.pendingUntil and not pp.seated and not pp.seatCar)
+        M.ResetSeat(pp,"B/1",nil)
+        assert(not pp.pendingUntil)
+        M.ResetSeat(pp,"B/1",b)
+        M.Seat(pp,c)
+        assert(so.calls==3)
+        so.owner=b; b.occ={}
+        M.now=5
+        M.Seat(pp,c)
+        assert(so.calls==3 and so.exits==2 and not pp.seated)
+        pp.seat=0
+        local bike={ent=b,mc={GetSeatOwner=function(self) return self.holder end}}
+        bike.mc.holder={}
+        M.ResetSeat(pp,"B/0",b)
+        assert(not M.SeatBike(pp,bike) and pp.seatStatus=="blocked")
+        bike.mc.holder=so
+        assert(M.SeatBike(pp,bike) and pp.seated)
+        M.ResetSeat(pp,nil,nil)
+        assert(not pp.seated and pp.seatStatus=="exit")
+        """)
+
+
+if __name__ == "__main__":
+    unittest.main()
