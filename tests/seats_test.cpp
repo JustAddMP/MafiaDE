@@ -81,6 +81,17 @@ void TestYield() {
     Check(YieldSeat(2, 2, 4, Mask({1, 3}), {{1, 1}, {3, 3}}) == kStay, "yield: nobody else in our seat: stay");
 }
 
+void TestClaimReplay() {
+    for (bool reverse : {false, true}) {
+        const std::vector<Claim> claims = reverse ? std::vector<Claim>{{2, 1}, {1, 1}} : std::vector<Claim>{{1, 1}, {2, 1}};
+        Check(YieldSeat(2, 1, 4, Mask({2}), claims) == 2, "same winner independent of arrival order");
+        Check(YieldSeat(2, 1, 2, 0, claims) == kNoSeat, "full car cannot receive another passenger");
+    }
+    Check(WheelKeeper(3, 1, 2) == 1 && WheelKeeper(3, 2, 1) == 1, "vacated wheel resolves in either order");
+    Check(WheelKeeper(2, 1, 2) == 2, "rejoining driver keeps current wheel");
+    Check(RideSeat(2, Mask({1}), {{2, kGettingIn}}) == 1, "departed player no longer occupies the seat");
+}
+
 void TestParse() {
     const auto c = ParseClaims("0:0 2:1 3:9 x:1 1:-2 4:3");
     Check(c.size() == 3 && c[0].player == 0 && c[0].seat == 0 && c[1].player == 2 && c[1].seat == 1 &&
@@ -347,6 +358,7 @@ int main() {
     TestRideSeat();
     TestYield();
     TestParse();
+    TestClaimReplay();
     TestThreePlayersOneCar();
     TestSimultaneousRide();
     TestPlaceCopy();
