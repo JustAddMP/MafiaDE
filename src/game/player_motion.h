@@ -146,6 +146,7 @@ private:
     Vec3 last_, lastNudge_;
     float vel_[2] = {0, 0};  // the copy's own walking velocity (smoothed, our nudges left out)
     float issuedMult_ = -1;  // the multiplier of the walk command last given
+    float offSpotS_ = 0;
     float sinceIssue_ = 1e9f;
     uint32_t multReissues_ = 0;
     bool braking_ = false;

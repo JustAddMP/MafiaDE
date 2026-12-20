@@ -480,7 +480,10 @@ std::vector<PeerOut> Publisher::Tick(double now) {
 net::correction::Tuning NpcFix() {
     net::correction::Tuning t = net::correction::Tuning::ForNpc();
     t.deadZone = 0.3f;
-    t.speedShare = 0.5f;
+    // A sprinting authority can outrun a paired local AI. Correct before
+    // the 4 m limit, leaving room for another sample in flight.
+    t.speedShare = 0.8f;
+    t.snapDist = 3.5f;
     return t;
 }
 

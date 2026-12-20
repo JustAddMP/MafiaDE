@@ -228,10 +228,7 @@ net::correction::Tuning NpcFix();
 
 struct ReplicaTuning {
     net::replica::StreamTuning stream;
-    // Corrector preset ForNpc (snap 5 m, 3 m high, stuck 0.8 m for 3 s), with the dead zone of ForFoot (0.3 m: a
-    // replica is now driven every tick like a puppet, small errors are corrected) and a share of 50 % of the speed (the
-    // fallback named in docs/sync-architecture.md section 4): the session-1 cops through a simulated AI walker, p95
-    // 1.06 -> 0.97 m (tests/npc_replica_test.cpp). UNVERIFIED in game.
+    // ForNpc with a 0.3 m dead zone, 80% speed share and 3.5 m snap distance.
     net::correction::Tuning fix = NpcFix();
     net::motion::LocomotionTuning loco;  // walk planning; its position fix is `fix` (see NpcLoco)
     double forget = 3.0;          // s without a sample (local clock): the NPC's track goes

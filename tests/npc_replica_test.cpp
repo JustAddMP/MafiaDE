@@ -833,6 +833,10 @@ void TestCops() {
 
 // ---- receiver bookkeeping ---------------------------------------------------------------------------------------------------
 void TestReceiver() {
+    mc::net::correction::Corrector chase(NpcFix());
+    const auto runaway = chase.Update({0, 0, 0}, {3.85f, 0, 0}, {4.5f, 0, 0}, 1.f / 60);
+    Check(runaway.kind == mc::net::correction::Result::Kind::Snap,
+          "paired NPC: arrest a 3.85 m sprint gap before it exceeds 4 m");
     ReplicaSet rs;
     Info i1{5, 4584968, 4, 77, "p_mast_a_v1", 9, NameClass::Spawner};
     rs.OnInfos({i1});

@@ -133,6 +133,7 @@ motion::LocomotionCommand FootDriver::Update(const motion::LocomotionInput& in) 
     const float dt = std::clamp(in.dt, 0.0f, 0.5f);
     sinceIssue_ += dt;
     if (!in.haveCopy) {
+        offSpotS_ = 0;
         haveLast_ = false;
         issuedMult_ = -1;
         return c;
@@ -179,6 +180,7 @@ motion::LocomotionCommand FootDriver::Update(const motion::LocomotionInput& in) 
     }
     if (c.reissue) sinceIssue_ = 0;
     if (snap || in.inAir) {
+        offSpotS_ = 0;
         lastNudge_ = c.nudge;
         return c;
     }
@@ -196,9 +198,13 @@ motion::LocomotionCommand FootDriver::Update(const motion::LocomotionInput& in) 
     const bool standing = c.gait == motion::Gait::Stand && tspeed < r_.standSpeed && in.gaitHint <= 0;
     float ux = 0, uy = 0;  // m/s added by the nudge
     braking_ = false;
+    // A seat exit can leave a stationary copy half a metre off for several seconds.
+    // Keep the ordinary blend for short stops and ease back to it inside 25 cm.
+    offSpotS_ = standing && err > 0.25f ? std::min(0.5f, offSpotS_ + dt) : 0;
     if (standing) {
-        // the rest blend: within its dead zone nothing, beyond at most r_.speed (more while the copy still moves)
-        const float step = net::correction::BlendStep(err, r_.deadZone, r_.gain, r_.share, r_.speed, own, dt);
+        const float ramp = std::clamp((offSpotS_ - 0.1f) / 0.25f, 0.f, 1.f);
+        const float speed = r_.speed + ramp * std::min(0.55f, std::max(0.f, err - 0.25f) * 4);
+        const float step = net::correction::BlendStep(err, r_.deadZone, r_.gain, r_.share, speed, own, dt);
         resting_ = step > 0;
         restMetres_ += step;
         if (err > 1e-4f && dt > 1e-5f) {
@@ -231,7 +237,10 @@ motion::LocomotionCommand FootDriver::Update(const motion::LocomotionInput& in) 
         }
         ux = in.targetVel.x + cx - vel_[0];
         uy = in.targetVel.y + cy - vel_[1];
-        const float ul = Len2(ux, uy), cap = f_.slideBase + f_.slideShare * std::max(tspeed, own);
+        // When the AI still walks the old way, cancel its opposing velocity as
+        // well as following the player. Bound this allowance on noisy readbacks.
+        const float away = err > 0.25f ? std::clamp(-(ex * vel_[0] + ey * vel_[1]) / err, 0.f, 3.f) : 0;
+        const float ul = Len2(ux, uy), cap = f_.slideBase + f_.slideShare * std::max(tspeed, own) + away;
         if (ul > cap) {
             ux *= cap / ul;
             uy *= cap / ul;

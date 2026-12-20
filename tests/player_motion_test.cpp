@@ -559,6 +559,10 @@ void TestRest() {
     Check(c.fix == LocomotionCommand::Fix::Nudge && drv.Resting() &&
               std::fabs(slid - 0.15f * static_cast<float>(kDt)) < 1e-4f,
           "... slid onto his spot at 0.15 m/s", Fmt("%.4f m this tick", std::sqrt(c.nudge.x * c.nudge.x)));
+    FootDriver exit;
+    LocomotionInput stopped = in;
+    for (int i = 0; i < 60; ++i) stopped.copy.x += exit.Update(stopped).nudge.x;
+    Check(std::abs(stopped.target.x - stopped.copy.x) < 0.30f, "seat exit: within 30 cm after one second");
     // it gets there: within the dead zone after a few seconds, then left alone
     float x = 0;
     for (int i = 0; i < 300; ++i) {
