@@ -537,7 +537,7 @@ function M.OnBike(h, c, seat)
   if not valid(h) then return false end
   if c.mc and seat then
     local g0, o = pcall(function() return c.mc:GetSeatOwner(seat) end)
-    if g0 and valid(o) and o == h then return true end
+    if g0 and valid(o) then return o == h end
   end
   local good, own = pcall(h.GetOwner, h)
   if good and valid(own) and (same(own, c.ent) or same(own, c.bso)) then return true end
@@ -2235,7 +2235,32 @@ end
 
 -- GetOnVehicle(car, seat, animate, moveStyle) on the puppet; the seat is 1-based (1 = driver), animate = false puts it
 -- in the seat in the same tick. Returns the seat holder right after.
+-- One outstanding command per physical puppet and car. Never let a late action confirm a different ride.
+function M.SeatStatus(pp, state, holder)
+  if pp.seatStatus == state and pp.observedHolder == holder then return end
+  pp.seatStatus, pp.observedHolder = state, holder
+  trace("SAT", string.format("id=%s key=%s seat=%s ev=%s holder=%s entity=%s", pp.id, tostring(pp.vkey),
+    tostring(pp.seat), state, holder or "-", valid(pp.seatCar) and tostring(guidNum(pp.seatCar)) or "-"))
+end
+
+function M.ResetSeat(pp, key, car)
+  if pp.perch then M.PerchEnd(pp, "seat target changed") end
+  if mc_seatloop then mc_seatloop(tonumber(pp.id) or 0) end
+  pp.seatKey, pp.seatCar, pp.seatPuppet = key, car, key and pp.so or nil
+  if key then pp.exitSo, pp.exitT = nil, nil end
+  pp.seatTries, pp.ejects, pp.seated = 0, 0, false
+  pp.animTried, pp.seatAnim, pp.rearAnim, pp.seatedT, pp.seatT = nil, nil, nil, nil, nil
+  pp.leaving, pp.backT, pp.otherOutT, pp.takenKey, pp.pendingUntil = nil, nil, nil, nil, nil
+  pp.bikeT0, pp.lookWait, pp.lookWaitT, pp.seatStatus = nil, nil, nil, nil
+  M.SeatStatus(pp, key and "requested" or "exit")
+end
+
 local function seatCmd(pp, so, car, animate)
+  local holder = seatHolder(car, pp.seat, so)
+  if holder ~= "free" then return holder end
+  if M.now < (pp.pendingUntil or -1) then return holder end
+  pp.pendingUntil = M.now + (animate and ANIM_WAIT or 0.2)
+  M.SeatStatus(pp, animate and "walking" or "pending", holder)
   try("GetOnVehicle", so.GetOnVehicle, so, car, pp.seat + 1, animate, "WALK")
   return seatHolder(car, pp.seat, so)
 end
@@ -2249,6 +2274,8 @@ function M.Seat(pp, c)
   -- puppet stayed in his parked taxi on the host and never sat in the host's car he rode in): out of it at once
   -- first (GetOutCarFast), the seat command follows on a later tick
   if valid(own) and not same(own, car) and not (c.bso and same(own, c.bso)) then
+    pp.seated = false
+    M.SeatStatus(pp, "wrong_car")
     if M.now - (pp.otherOutT or -10) >= 1 then
       pp.otherOutT = M.now
       local good, err = pcall(so.GetOutCarFast, so, own)
@@ -2261,7 +2288,12 @@ function M.Seat(pp, c)
   end
   if own and same(own, car) then
     local h = seatHolder(car, pp.seat, so)
-    if h == "ours" or h == "?" or pp.seatCheckOff then
+    if h == "ours" then
+      -- A delayed seat can complete during the hidden retry interval. Restore the model
+      -- without touching the vehicle handler's physics (recorded guest 073019).
+      if pp.hidden then M.Hide(pp, false, true) end
+      pp.pendingUntil = nil
+      M.SeatStatus(pp, "confirmed", h)
       if not pp.seated then
         pp.seated, pp.seatedT = true, M.now
         if seatLogOk(pp) then
@@ -2270,6 +2302,16 @@ function M.Seat(pp, c)
         end
       end
       pp.seatTries, pp.leaving = 0, nil
+      return true
+    end
+    -- A missing getter is inconclusive. Do not move another occupant or issue a blind put-back.
+    pp.seated = false
+    if h == "other" or h == "?" then
+      M.SeatStatus(pp, "blocked", h)
+      if h == "other" and M.now >= (pp.pendingUntil or -1) and M.now - (pp.otherOutT or -10) >= 1 then
+        pp.otherOutT = M.now
+        pcall(so.GetOutCarFast, so, car)
+      end
       return true
     end
     -- in this car but not in its seat: an animated get-in on its way, another seat of the car, or the AI leaving
@@ -2290,24 +2332,21 @@ function M.Seat(pp, c)
           sp, M.now - (pp.seatedT or pp.seatT or M.now), pp.putBacks))
       end
     end
-    if M.now - (pp.backT or -10) >= PUTBACK_GAP then
+    if M.now - (pp.backT or -10) >= (M.now - pp.leaving > 2.5 and 4 or PUTBACK_GAP) then
       pp.backT = M.now
       local now = seatCmd(pp, so, car, false)
       if now == "ours" then
         pp.leaving = nil
         if seatLogOk(pp) then log("puppet " .. pp.id .. " put back into seat " .. pp.seat .. " of car " .. pp.vkey) end
       elseif M.now - pp.leaving > 2.5 then
-        -- the seat getter and GetOwner disagree for good (a car whose seats read differently?): trust GetOwner from
-        -- now on for this seat, as before 0.15
-        pp.seatCheckOff = true
-        log(string.format("puppet %s: seat %d of car %s still reads %s after 2.5 s of put-backs: seat check off for it",
-          pp.id, pp.seat, tostring(pp.vkey), now))
+        M.SeatStatus(pp, "waiting", now)
       end
     end
     return true
   end
   pp.leaving = nil
   if pp.seated then  -- was seated, now is not: thrown out
+    M.SeatStatus(pp, "ejected")
     pp.seated, pp.ejects = false, (pp.ejects or 0) + 1
     pp.ejectsAll = (pp.ejectsAll or 0) + 1
     if seatLogOk(pp) then
@@ -2349,7 +2388,9 @@ function M.Seat(pp, c)
   end
   pp.exitSo = nil
   local holder = seatHolder(car, pp.seat, so)
+  if holder == "?" then M.SeatStatus(pp, "unknown", holder); return false end
   if holder == "other" then
+    M.SeatStatus(pp, "blocked", holder)
     if pp.takenKey ~= pp.seatKey then
       pp.takenKey = pp.seatKey
       local occ = car:GetSeatOwner(pp.seat)
@@ -2385,11 +2426,12 @@ function M.Seat(pp, c)
   -- The puppet walked up to a standing car (its player was getting in, docs/protocol.md seat 9): it gets in with the
   -- game's own animation, once; it is given ANIM_WAIT to finish, then seated at once like any other time. A puppet
   -- just thrown out is put back at once (fast), else once a second.
+  if M.now < (pp.pendingUntil or -1) then return true end
   local fast = pp.ejects and pp.ejects > 0 and pp.ejects <= RESEAT_FAST and M.now - (pp.seatT or -10) >= 0.2
   local wait = pp.seatAnim and ANIM_WAIT or 1
   if fast or M.now - (pp.seatT or -10) >= wait then
     local animate = false
-    if not pp.hidden and not pp.animTried and not fast then
+    if pp.seat ~= 1 and not pp.hidden and not pp.animTried and not fast then
       local q, cp = so:GetPos(), car:GetPos()
       local sp = M.SpeedMs(car)
       animate = sp >= 0 and sp < 0.3 and (q.x - cp.x) ^ 2 + (q.y - cp.y) ^ 2 < 4 * 4
@@ -2495,7 +2537,9 @@ function M.SeatBike(pp, c)
   local so = pp.so
   if M.OnBike(so, c, pp.seat) then
     if pp.perch then M.PerchEnd(pp, "it sits on the bike now", true) end
+    if pp.hidden then M.Hide(pp, false, true) end
     pp.bikeRec = c
+    M.SeatStatus(pp, "confirmed", "bike")
     if not pp.seated then
       pp.seated, pp.seatedT = true, M.now
       log(string.format("puppet %s rides bike %s seat %d (%.1f s after the first try, %d tries)", pp.id,
@@ -2511,6 +2555,7 @@ function M.SeatBike(pp, c)
     -- it was put back at once: on and off ten times a second. Not seen again in seven rides on 2026-10-21 03:2x; what
     -- the checks read is traced (BKS ev=off). Thrown off 3 times within 2 s (mc_seatloop, game/puppet_guard.h SeatLoop):
     -- perched on the saddle for the rest of this ride (M.PerchStart; no seat tried again until he gets on a bike anew).
+    M.SeatStatus(pp, "ejected")
     pp.seated, pp.ejects = false, (pp.ejects or 0) + 1
     pp.ejectsAll = (pp.ejectsAll or 0) + 1
     local loop, recent = false, 1
@@ -2531,6 +2576,14 @@ function M.SeatBike(pp, c)
       return true
     end
   end
+  if c.mc then
+    local ok, occ = pcall(function() return c.mc:GetSeatOwner(pp.seat) end)
+    if ok and valid(occ) and not same(occ, so) then
+      M.SeatStatus(pp, "blocked", "other")
+      if pp.perch then M.PerchEnd(pp, "saddle occupied") end
+      return false
+    end
+  end
   if pp.perch then
     M.PerchTick(pp, c)
     if pp.perch.stay or M.now - (pp.perch.retryT or pp.perch.t) < BIKE_RETRY then return true end
@@ -2549,6 +2602,7 @@ function M.SeatBike(pp, c)
   pp.bikeT0 = pp.bikeT0 or M.now
   if pp.hidden and not pp.perch then M.Hide(pp, false, true) end
   pp.seatT, pp.seatTries = M.now, (pp.seatTries or 0) + 1
+  M.SeatStatus(pp, "pending", "bike")
   local tried = {}
   local targets = { c.ent }
   if c.bso and not same(c.bso, c.ent) then targets[#targets + 1] = c.bso end
@@ -2567,6 +2621,7 @@ end
 -- Perched on the bike (no seat): at its saddle every tick, physics off, a riding animation tried once.
 function M.PerchStart(pp, c, why)
   local so = pp.so
+  M.SeatStatus(pp, "perched")
   pp.perch = { key = c.key, t = M.now }
   if pp.hidden then M.Hide(pp, false, true) end
   local good = pcall(so.SetPhysState, so, 2)
@@ -2901,24 +2956,18 @@ function M.Drive(pp)
     if pp.cb then M.Combat(pp) end
     local sk = tostring(pp.vkey) .. "/" .. pp.seat
     local c = pp.vkey and M.cars[pp.vkey]
-    if pp.seatKey ~= sk then
-      if mc_seatloop then mc_seatloop(tonumber(pp.id) or 0) end  -- a new ride: its get-offs counted from zero
-      pp.seatKey, pp.seatTries, pp.ejects, pp.seated, pp.animTried, pp.seatAnim = sk, 0, 0, false, nil, nil
-      pp.rearAnim = nil
-      pp.leaving, pp.seatCheckOff, pp.seatedT, pp.seatCar = nil, nil, nil, nil
+    local target = c and c.st == "ready" and valid(c.ent) and c.ent or nil
+    if pp.seatKey ~= sk or pp.seatPuppet ~= so or pp.seatCar ~= target then
+      M.ResetSeat(pp, sk, target)
     end
-    -- the same key, another car: the record was looked up again (a new world here, a copy for an adopted car, ours
-    -- back from a swap): seated anew in it, its seat counters from zero
-    if c and c.st == "ready" and valid(c.ent) and not same(pp.seatCar, c.ent) then
-      if pp.seatCar ~= nil then
-        pp.seatTries, pp.ejects, pp.seated, pp.animTried, pp.seatAnim = 0, 0, false, nil, nil
-        pp.leaving, pp.seatCheckOff, pp.seatedT = nil, nil, nil
-        log("puppet " .. pp.id .. ": car " .. tostring(pp.vkey) .. " is another car here now" ..
-          (c.aside and " (a copy beside his car)" or "") .. ": seated anew")
-        trace("SCP", string.format("key=%s ev=reseat id=%s seat=%d aside=%d", tostring(pp.vkey), pp.id, pp.seat,
-          c.aside and 1 or 0))
+    if not target then M.SeatStatus(pp, "loading") end
+    if pp.bikeRec and pp.bikeRec ~= c then
+      if valid(pp.bikeRec.ent) and M.OnBike(so, pp.bikeRec) then
+        M.GetOut(pp, true)
+        if M.now - (pp.exitT or M.now) >= 1 then pp.exitSo = nil end
+        return
       end
-      pp.seatCar = c.ent
+      pp.bikeRec, pp.offTries = nil, nil
     end
     pp.dist = 0
     if pp.water then M.WaterTick(pp, so) end  -- (out of water mode: his pose has no water bit in a vehicle)
@@ -2938,7 +2987,7 @@ function M.Drive(pp)
     so:SetPos(V(pp.tx, pp.ty, pp.tz + 3))
     return
   end
-  pp.seatKey = nil
+  if pp.seatKey then M.ResetSeat(pp, nil, nil) end
   -- on foot: no seat any more (a bike get-off left it marked seated until the next seat: the 0.17.0 one-PC run's
   -- PR seated=1 for 55 s after the host got off his bike)
   pp.seated = false
@@ -3212,14 +3261,16 @@ function M.TracePuppet(pp)
   local g3, ai = pcall(so.GetAIType, so)
   trace("PR", string.format("id=%s st=%s p=%s d=%.3f,%.3f hid=%d veh=%s seat=%s own=%s seated=%d ejects=%d tries=%d "
     .. "anim=%s phys=%s spr=%s dead=%d hp=%.0f mv=%d mult=%.2f moves=%d snaps=%d sown=%s brain=%d ai=%s back=%d "
-    .. "leaving=%d ejAll=%d demi=%d fast=%d wet=%d perch=%d bike=%d",
+    .. "leaving=%d ejAll=%d demi=%d fast=%d wet=%d perch=%d bike=%d wrong=%d sat=%s",
     pp.id, pp.st, f3(so:GetPos()), so:GetDir().x, so:GetDir().y, pp.hidden and 1 or 0, tostring(pp.vkey),
     tostring(pp.seat), valid(own) and tostring(guidNum(own)) or "-", pp.seated and 1 or 0, pp.ejects or 0,
     pp.seatTries or 0, tostring(pp.seatAnim), g1 and tostring(phys) or "-", g2 and (spr and "1" or "0") or "-",
     so:IsDeath() and 1 or 0, tonumber(so.health) or -1, pp.moving and 1 or 0, pp.mult or 1, pp.moves or 0,
     pp.snaps or 0, sown, pp.brain and 1 or 0, g3 and tostring(ai) or "-", pp.putBacks or 0, pp.leaving and 1 or 0,
     pp.ejectsAll or 0, pp.demi and 1 or 0, pp.fast and 1 or 0, pp.water and (pp.water.under and 2 or 1) or 0,
-    pp.perch and 1 or 0, (c and (c.bike or c.bikeHint)) and 1 or 0))
+    pp.perch and 1 or 0, (c and (c.bike or c.bikeHint)) and 1 or 0,
+    (valid(own) and c and valid(c.ent) and not same(own, c.ent) and not same(own, c.bso)) and 1 or 0,
+    pp.seatStatus or "-"))
 end
 
 -- LR: our own player (and the car we drive): what the others are sent, read back from the game
