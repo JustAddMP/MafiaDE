@@ -148,7 +148,7 @@ public static class WinKeep {
     EnumWindows((h, l) => { uint pid; GetWindowThreadProcessId(h, out pid); if (Watched(pid)) Fix(h, pid, "poll", 0, 0); return true; }, IntPtr.Zero); }
 }
 "@
-$log = "$env:TEMP\mafiacoop-onepc\keeper.log"
+$log = [IO.Path]::ChangeExtension($StopFile, 'log')
 [WinKeep]::X = $X; [WinKeep]::Right = $R; [WinKeep]::GuestY = $GuestY; [WinKeep]::LogPath = $log
 if (-not $Once) { [WinKeep]::Start() }
 $t0 = Get-Date
