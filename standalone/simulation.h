@@ -4,101 +4,137 @@
 #include <algorithm>
 #include <cmath>
 #include <istream>
+#include <iomanip>
+#include "routes.h"
 #include <sstream>
 
 namespace ambient {
 using namespace mc::game;
-using Point = traffic::Vec3;
 struct Body {
     Point pos;
     float radius;
     bool wanted = false;
+    Point velocity{};
 };
 
-inline float Distance(Point a, Point b) {
-    return std::hypot(a.x-b.x, a.y-b.y, a.z-b.z);
-}
-
-// Motion is constrained to surveyed loops. No road or height queries into a retail process.
+// Motion follows surveyed roads. Agents decide from the same pre-step
+// snapshot, then commit moves in stable actor order to resolve ties.
 class Simulation {
     struct Actor {
-        std::vector<Point> path;
         std::string model;
-        float cruise = 0, speed = 0;
-        size_t segment = 0;
-        bool police = false, alert = false;
+        float cruise = 0, speed = 0, distance = 0;
+        size_t edge = 0;
+        bool police = false;
         uint8_t gait = 0;
-        Point pos, dir;
+        Point pos{}, dir{}, target{};
+        float memory = 0, stopped = 0, yaw = 0;
+        float power = 0, brake = 0;
         bool Walker() const { return model == "-"; }
         float Radius() const { return Walker() ? .35f : 2.2f; }
-        Point Next() const { return path[(segment+1)%path.size()]; }
-        void Face() {
-            auto a = path[segment], b = Next();
-            float d = Distance(a,b);
-            dir = {(b.x-a.x)/d,(b.y-a.y)/d,(b.z-a.z)/d};
-        }
-        Point Ahead(float d) const { return {pos.x+d*dir.x,pos.y+d*dir.y,pos.z+d*dir.z}; }
-        void Move(float d) {
-            float left = Distance(pos, Next());
-            if (d >= left) {
-                pos = Next();
-                segment = (segment+1)%path.size();
-                Face();
-                d -= left;
-            }
-            pos = Ahead(d);
+        Point Velocity() const { return Along({},dir,speed); }
+        void Place(const Routes& routes) {
+            pos = routes.At(edge,distance);
+            dir = routes.edges[edge].dir;
         }
     };
+    Routes routes;
     std::vector<Actor> actors;
     double pending = 0;
     static constexpr double step = 1.0/60;
 
+    float Plan(Actor& a, const std::vector<Body>& players) {
+        float gap = 100, nearest = a.police ? 90.f : 15.f;
+        a.memory = std::max(0.f,a.memory-1.f/60);
+        a.stopped = std::max(0.f,a.stopped-1.f/60);
+        auto react = [&](Point p, Point v) {
+            float d = Distance(a.pos,p);
+            if (d>=nearest) return;
+            nearest = d;
+            a.target = Along(p,v,a.police ? .65f : 0);
+            a.memory = a.police ? 6.f : 3.f;
+        };
+        auto sense = [&](Point pos, float radius, Point vel, bool yield) {
+            Point delta = Offset(pos,a.pos);
+            float along = Dot(delta,a.dir);
+            float clearance = radius+a.Radius();
+            if (along>0 && Distance(Along(a.pos,a.dir,along),pos)<clearance)
+                gap = std::min(gap,along-clearance);
+            // Closest approach within the next braking horizon. Cross traffic
+            // yields to pedestrians, sirens, then the lower stable actor id.
+            if (!yield || along<=0) return;
+            Point relative = Offset(vel,Along({},a.dir,std::max(a.speed,1.f)));
+            float t = -Dot(delta,relative)/std::max(.01f,Dot(relative,relative));
+            if (t>0 && t<2.5f && Distance({},Along(delta,relative,t))<clearance+.3f)
+                gap = std::min(gap,along-clearance);
+        };
+        for (auto& b : players) {
+            sense(b.pos,b.radius,b.velocity,true);
+            if ((a.police || a.Walker()) && b.wanted) react(b.pos,b.velocity);
+            if (a.Walker() && b.radius>1 && Dot(b.velocity,b.velocity)>36 && Distance(a.pos,b.pos)<8)
+                react(b.pos,b.velocity);
+        }
+        auto priority = [](const Actor& b) { return b.Walker()?2:(b.police?1:0); };
+        for (auto& b : actors) if (&a!=&b) {
+            bool yield = priority(a)<priority(b) || (priority(a)==priority(b) && &a>&b);
+            sense(b.pos,b.Radius(),b.Velocity(),yield);
+            if (a.Walker() && !b.Walker() && b.speed>6 && Distance(a.pos,b.pos)<8)
+                react(b.pos,b.Velocity());
+        }
+        float target = a.cruise;
+        if (a.memory>0) target = std::min(a.Walker()?6.f:30.f,target*1.8f);
+        float brake = a.Walker()?5.f:9.f;
+        if (!a.Walker()) {
+            auto& road = routes.edges[a.edge];
+            float turn = std::clamp(Dot(a.dir,routes.edges[road.next].dir),-1.f,1.f);
+            float corner = 3.f+27.f*std::pow(std::max(0.f,turn),4.f);
+            target = std::min(target,std::sqrt(corner*corner+2*brake*(road.length-a.distance)));
+        }
+        target = std::min(target,std::sqrt(2*brake*std::max(0.f,gap-.25f)));
+        float accel = a.Walker()?3.f:4.f;
+        float speed = std::min(std::max(0.f,gap)*60,a.speed+std::clamp(target-a.speed,-brake/60,accel/60));
+        if (a.stopped>0) speed = 0;
+        a.power = std::clamp((speed-a.speed)*60/accel,0.f,1.f);
+        a.brake = std::clamp((a.speed-speed)*60/brake,0.f,1.f);
+        return speed;
+    }
     void Tick(const std::vector<Body>& players) {
-        for (auto& a : actors) {
-            a.alert = false;
-            float gap = 100;
-            auto sense = [&](Point pos, float radius) {
-                float along = (pos.x-a.pos.x)*a.dir.x+(pos.y-a.pos.y)*a.dir.y+(pos.z-a.pos.z)*a.dir.z;
-                float r = radius+a.Radius();
-                if (along > 0 && Distance(a.Ahead(along),pos) < r)
-                    gap = std::min(gap,along-r);
-            };
-            for (auto& b : players) {
-                sense(b.pos,b.radius);
-                if (b.wanted && Distance(a.pos,b.pos) < (a.police ? 90 : 15)) a.alert = true;
+        std::array<float,traffic::kMaxSpawnsPerMessage> speeds{};
+        for (size_t i=0;i<actors.size();++i) speeds[i]=Plan(actors[i],players);
+        for (size_t i=0;i<actors.size();++i) {
+            auto& a = actors[i];
+            auto edge = a.edge;
+            float distance = a.distance+speeds[i]/60;
+            if (distance>=routes.edges[edge].length) {
+                distance -= routes.edges[edge].length;
+                edge = routes.Choose(edge,a.target,a.memory>0);
             }
-            for (auto& b : actors) if (&a != &b) {
-                sense(b.pos,b.Radius());
-                if (a.Walker() && !b.Walker() && b.speed > 6 && Distance(a.pos,b.pos)<8) a.alert = true;
-            }
-            float accel = a.Walker() ? 3.f : 4.f, brake = a.Walker() ? 5.f : 9.f;
-            float target = a.cruise;
-            if (a.alert && (a.police || a.Walker())) target = std::min(a.Walker()?6.f:30.f,target*1.8f);
-            target = std::min(target,std::sqrt(2*brake*std::max(0.f,gap-.25f)));
-            a.speed += std::clamp(target-a.speed,-brake/60,accel/60);
-            float travel = std::min(a.speed/60,std::max(0.f,gap));
-            // Reject a step into another footprint, including just beyond a bend.
-            auto old = a.pos;
-            auto segment = a.segment;
-            a.Move(travel);
+            auto next = routes.At(edge,distance);
             auto blocked = [&](Point pos, float radius) {
-                float d = Distance(a.pos,pos);
-                return d < a.Radius()+radius && d < Distance(old,pos);
+                float d = Distance(next,pos);
+                return d<a.Radius()+radius && d<Distance(a.pos,pos);
             };
             bool contact = false;
             for (auto& b : players) contact |= blocked(b.pos,b.radius);
-            for (auto& b : actors) if (&a != &b) contact |= blocked(b.pos,b.Radius());
+            for (auto& b : actors) if (&a!=&b) contact |= blocked(b.pos,b.Radius());
             if (contact) {
-                a.pos = old;
-                a.segment = segment;
-                a.Face();
-                a.speed = 0;
+                a.stopped = .4f;
+                a.speed = a.power = 0;
+                a.brake = 1;
+            } else {
+                a.speed = speeds[i];
+                a.edge = edge;
+                a.distance = distance;
+                a.Place(routes);
             }
+            float turn = std::remainder(std::atan2(-a.dir.x,a.dir.y)-a.yaw,6.2831853f);
+            float maxTurn = a.Walker()?.2f:.055f;
+            a.yaw = std::remainder(a.yaw+std::clamp(turn,-maxTurn,maxTurn),6.2831853f);
             if (a.Walker()) a.gait = ped::GaitOf(a.speed,a.gait);
         }
     }
 public:
     bool Load(std::istream& file) {
+        Routes graph;
         std::vector<Actor> parsed;
         std::string line;
         while (std::getline(file,line)) {
@@ -107,31 +143,70 @@ public:
             std::string kind;
             if (!(in>>kind)) continue;
             Actor a;
-            if (parsed.size()>=traffic::kMaxSpawnsPerMessage || !(in>>a.cruise>>a.model)) return false;
+            bool lane = kind=="road" || kind=="walk";
+            if (lane) {
+                a.model = kind=="walk"?"-":"road";
+                a.cruise = 1;
+            } else if (parsed.size()>=traffic::kMaxSpawnsPerMessage || !(in>>a.cruise>>a.model)) return false;
+            std::vector<Point> path;
             a.police = kind=="police";
-            if (!a.police && kind!="car" && kind!="ped") return false;
-            if (a.Walker()!=(kind=="ped") || a.model.size()>32 ||
+            if (!lane && !a.police && kind!="car" && kind!="ped") return false;
+            if (a.Walker()!=(kind=="ped" || kind=="walk") || a.model.size()>32 ||
                 a.model.find_first_not_of("abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789_-")!=std::string::npos ||
                 !(a.cruise>=.1f && a.cruise<=(a.Walker()?6.f:30.f))) return false;
             while (in>>std::ws && !in.eof()) {
                 Point v;
-                if (!(in>>v.x>>v.y>>v.z) || !(Distance({},v)<50000) || a.path.size()>=128) return false;
-                a.path.push_back(v);
+                if (!(in>>v.x>>v.y>>v.z) || !(Distance({},v)<50000) || path.size()>=128) return false;
+                path.push_back(v);
             }
-            if (a.path.size()<3) return false;
-            Point prev = a.path.back();
-            for (auto v : a.path) {
+            if (path.size()<3) return false;
+            Point prev = path.back();
+            for (auto v : path) {
                 if (!(std::hypot(v.x-prev.x,v.y-prev.y)>=1)) return false;
                 prev = v;
             }
-            a.pos = a.path.front();
+            if (graph.edges.size()+path.size()>2048) return false;
+            a.edge = graph.Add(path,a.Walker());
+            if (lane) continue;
+            a.Place(graph);
+            a.yaw = std::atan2(-a.dir.x,a.dir.y);
             for (auto& b : parsed) if (Distance(a.pos,b.pos)<a.Radius()+b.Radius()) return false;
-            a.Face();
             parsed.push_back(std::move(a));
         }
         if (parsed.empty() || !file.eof() || file.bad()) return false;
+        routes = std::move(graph);
         actors = std::move(parsed);
         pending = 0;
+        return true;
+    }
+    // Persist lane progress, not world coordinates or a departing player's identity.
+    void Save(std::ostream& out) const {
+        out << actors.size() << ' ' << pending << '\n';
+        for (auto& a : actors)
+            out << a.edge << ' ' << a.distance << ' ' << a.speed << ' ' << a.yaw << ' ' << a.stopped << '\n';
+    }
+    bool Restore(std::istream& in) {
+        size_t count;
+        double remainder;
+        if (!(in>>count>>remainder) || count!=actors.size() || !(remainder>=0 && remainder<step)) return false;
+        auto restored = actors;
+        for (auto& a : restored) {
+            if (!(in>>a.edge>>a.distance>>a.speed>>a.yaw>>a.stopped) || a.edge>=routes.edges.size()) return false;
+            auto& road = routes.edges[a.edge];
+            if (road.walker!=a.Walker() || !(a.distance>=0 && a.distance<road.length) ||
+                !(a.speed>=0 && a.speed<=(a.Walker()?6.f:30.f)) ||
+                !(std::abs(a.yaw)<=3.142f) || !(a.stopped>=0 && a.stopped<=.4f)) return false;
+            a.Place(routes);
+            a.memory = 0;
+            a.target = {};
+            a.gait = a.Walker()?ped::GaitOf(a.speed,0):0;
+            for (auto& b : restored) {
+                if (&a==&b) break;
+                if (Distance(a.pos,b.pos)<a.Radius()+b.Radius()) return false;
+            }
+        }
+        actors = std::move(restored);
+        pending = remainder;
         return true;
     }
     void Advance(double elapsed, const std::vector<Body>& players) {
@@ -148,7 +223,7 @@ public:
         for (auto& a : actors) {
             ++id;
             Point vel{a.dir.x*a.speed,a.dir.y*a.speed,a.dir.z*a.speed};
-            float yaw = std::atan2(-a.dir.x,a.dir.y);
+            float yaw = a.yaw;
             if (a.Walker()) {
                 auto& p = people.emplace_back();
                 p.net = p.st.net = id;
@@ -157,7 +232,7 @@ public:
                 p.st.heading[0] = -std::sin(yaw);
                 p.st.heading[1] = std::cos(yaw);
                 p.st.gait = a.gait;
-                if (a.alert) p.st.flags |= ped::kPanic;
+                if (a.memory>0) p.st.flags |= ped::kPanic;
                 if (a.gait>=2) p.st.flags |= ped::kRunning;
             } else {
                 auto& c = cars.emplace_back();
@@ -168,7 +243,10 @@ public:
                 c.st.vel = vel;
                 c.st.rot[2] = -std::sin(yaw/2);
                 c.st.rot[3] = std::cos(yaw/2);
-                if (a.alert && a.police) c.st.flags |= traffic::kSiren;
+                c.st.flags = traffic::kControls;
+                c.st.power = a.power;
+                c.st.brake = a.brake;
+                if (a.memory>0 && a.police) c.st.flags |= traffic::kSiren;
             }
         }
     }

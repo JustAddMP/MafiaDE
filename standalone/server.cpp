@@ -7,7 +7,7 @@
 #include "game/characters.h"
 #include "game/world_provider.h"
 #include "game/police_model.h"
-#include "simulation.h"
+#include "persistence.h"
 #include <charconv>
 #include <chrono>
 #include <iomanip>
@@ -55,6 +55,9 @@ struct Guest {
     uint32_t generation = 0;
     std::string name;
     int health = 100;
+    ambient::Point previous{}, velocity{};
+    double sampled = 0, lastWanted = 0;
+    uint16_t wantedSeq = 0;
     bool ready = false, spawned = false, wanted = false;
     double reported = 0, commandAt = 0, respawnAt = 0;
     std::string outfit, account;
@@ -92,10 +95,20 @@ struct Room {
         return clock.weather == "_default_game" || clock.weather == "_default_game_rainy" ||
                clock.weather == "_default_game_foggy" || clock.weather == "day_cycle_01";
     }
-    void Clock(double now) {
-        if (now < nextClock || session.Players().size() < 2) return;
+    persistence::Store store;
+    double nextSave = 0;
+    worldenv::Env Current(double now) const {
         auto env = clock;
         env.t = static_cast<float>(worldenv::Wrap24(env.t + (now-clockAt)*env.flow*worldenv::kDefaultRate));
+        return env;
+    }
+    void Clock(double now) {
+        if (now >= nextSave) {
+            if (!store.Save(Current(now),simulation)) std::cerr << "Cannot checkpoint JUSTADDMP_STATE\n";
+            nextSave = now+30;
+        }
+        if (now < nextClock || session.Players().size() < 2) return;
+        auto env = Current(now);
         env.sampleMs = session.SessionTimeMs();
         ByteWriter w;
         worldenv::Write(w, env);
@@ -122,8 +135,13 @@ struct Room {
         session.On(police::kMsgState, [this](PlayerId id, ByteReader& r) {
             police::WantedState state;
             uint16_t seq;
-            if (id && id < kMaxPlayers && police::ReadState(r,state,seq))
-                guests[id].wanted = state.Wanted();
+            if (!id || id>=kMaxPlayers || !police::ReadState(r,state,seq)) return;
+            auto& g = guests[id];
+            double now = Now();
+            if (g.lastWanted && now-g.lastWanted<10 && static_cast<int16_t>(seq-g.wantedSeq)<=0) return;
+            g.wantedSeq = seq;
+            g.lastWanted = now;
+            g.wanted = state.Wanted();
         });
         return true;
     }
@@ -139,7 +157,9 @@ struct Room {
             const auto* p = rules.State().Find(i);
             if (!p || !p->positioned || !p->health) continue;
             auto pos = p->position;
-            players.push_back({{pos[0],pos[1],pos[2]},p->entity ? 2.2f : .4f,g.wanted});
+            if (now-g.sampled>.75 || (p->entity && p->seat!=0)) continue;
+            players.push_back({{pos[0],pos[1],pos[2]},p->entity ? 2.2f : .4f,
+                               g.wanted && now-g.lastWanted<10,g.velocity});
         }
         simulation.Advance(now-lastStep,players);
         lastStep = now;
@@ -227,6 +247,23 @@ struct Room {
         session.authorizeApp = [this,pvp](uint16_t msg, PlayerId from, PlayerId to, auto bytes, Reliability rel) {
             if (msg == 0x0400 && (to >= kMaxPlayers || !guests[to].generation)) return false;
             const bool ok = rules.Allow(msg, from, to, bytes, rel, Now(), pvp);
+            if (ok && msg == 0x0100 && from && from<kMaxPlayers && provider==kHostPlayer) {
+                auto& g = guests[from];
+                const auto* p = rules.State().Find(from);
+                if (p && p->positioned) {
+                    auto pos = p->position;
+                    ambient::Point current{pos[0],pos[1],pos[2]};
+                    double now = Now(), dt = now-g.sampled;
+                    if (dt>=.02) {
+                        auto delta = ambient::Offset(current,g.previous);
+                        float speed = ambient::Distance(current,g.previous)/static_cast<float>(dt);
+                        g.velocity = dt<.4 && speed<(p->entity?80:12)
+                            ? ambient::Along({},delta,static_cast<float>(1/dt)) : ambient::Point{};
+                        g.previous = current;
+                        g.sampled = now;
+                    }
+                }
+            }
             if (ok && (msg == 0x0100 || msg == 0x0400)) Update(msg == 0x0400 ? to : from);
             return ok;
         };
@@ -347,6 +384,13 @@ struct Room {
     }
 };
 
+std::atomic<bool> stopRequested{false};
+BOOL WINAPI Shutdown(DWORD event) {
+    if (event != CTRL_C_EVENT && event != CTRL_BREAK_EVENT) return FALSE;
+    stopRequested = true;
+    return TRUE;
+}
+
 // Drain a bounded amount per poll so an active script cannot starve the socket.
 bool Commands(Room& room) {
     static HANDLE pipe = GetStdHandle(STD_INPUT_HANDLE);
@@ -396,6 +440,12 @@ int main(int argc, char** argv) {
         std::cerr << "Invalid or unreadable account registry" << std::endl;
         return 2;
     }
+    if (!room.store.Load(room.clock,room.simulation)) {
+        std::cerr << "Cannot open or validate JUSTADDMP_STATE\n";
+        return 2;
+    }
+    room.clockAt = room.lastStep = Now();
+    room.nextSave = room.clockAt+30;
     if (!room.host.Start(static_cast<uint16_t>(port), 0)) {
         std::cerr << "Cannot start UDP host: " << room.session.LastError() << std::endl;
         return 1;
@@ -411,7 +461,8 @@ int main(int argc, char** argv) {
                                           TIMER_MODIFY_STATE | SYNCHRONIZE);
     LARGE_INTEGER due{};
     due.QuadPart = -10000;  // relative millisecond
-    while (Commands(room)) {
+    SetConsoleCtrlHandler(Shutdown, TRUE);
+    while (!stopRequested && Commands(room)) {
         room.host.Poll();
         room.Flush();
         discovery.Poll(static_cast<int>(room.session.Players().size()) - 1);
@@ -422,4 +473,8 @@ int main(int argc, char** argv) {
     }
     if (timer) CloseHandle(timer);
     room.host.Stop();
+    if (!room.store.Save(room.Current(Now()),room.simulation)) {
+        std::cerr << "Cannot checkpoint JUSTADDMP_STATE\n";
+        return 1;
+    }
 }

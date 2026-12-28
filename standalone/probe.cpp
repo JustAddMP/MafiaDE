@@ -15,7 +15,11 @@ using namespace mc::game;
 #define CHECK(c) do { if (!(c)) { std::fprintf(stderr, "failed at line %d: %s\n", __LINE__, #c); return 1; } } while (0)
 
 int main(int argc, char** argv) {
-    CHECK(argc == 3);
+    CHECK(argc == 3 || argc == 4);
+    const bool resumed = std::string_view(argv[2])=="4";
+    const bool simulated = resumed || std::string_view(argv[2])=="3";
+    CHECK((argc==4)==resumed);
+    const float minimum = resumed ? std::stof(argv[3]) : 17.f;
     const auto expected = std::string("Welcome Driver ") + argv[2] + " " + argv[2];
     const std::string address = std::string("127.0.0.1:") + argv[1];
     UdpTransport first, second;
@@ -29,18 +33,17 @@ int main(int argc, char** argv) {
     bool leaked = false, weapon = false, climate = false;
     a.On(worldenv::kMsgWorldEnv, [&](PlayerId from, ByteReader& r) {
         worldenv::Env e;
-        climate = from == 0 && worldenv::Read(r, e) && e.t == 17 && e.flow == 0 && e.weather == "_default_game_rainy";
+        climate = from == 0 && worldenv::Read(r, e) && e.t >= minimum && e.t < 18 && e.flow == (simulated?1:0) && e.weather == "_default_game_rainy";
     });
-    const bool simulated = std::string_view(argv[2]) == "3";
     bool cars = false, people = false;
     float carX = -1, pedX = -1;
     b.On(traffic::kMsgSpawn,[&](PlayerId id, ByteReader& r) {
         std::vector<traffic::SpawnInfo> v;
-        cars = !id && traffic::ReadSpawns(r,v) && v.size()==1 && v[0].model=="taxi";
+        cars = !id && traffic::ReadSpawns(r,v) && v.size()==1 && v[0].model=="taxi" && (!resumed || v[0].st.pos.x>.5f);
     });
     b.On(ped::kMsgSpawn,[&](PlayerId id, ByteReader& r) {
         std::vector<ped::PedSpawnInfo> v;
-        people = !id && ped::ReadSpawns(r,v) && v.size()==1;
+        people = !id && ped::ReadSpawns(r,v) && v.size()==1 && (!resumed || v[0].st.pos.x>.5f);
     });
     b.On(traffic::kMsgStates,[&](PlayerId id, ByteReader& r) {
         std::vector<traffic::CarState> v;
@@ -113,7 +116,7 @@ int main(int argc, char** argv) {
     CHECK(b.SendToHost(0x010B, ready, Reliability::Reliable));
     a.Leave();
     if (simulated) {
-        CHECK(until([&] { return cars && people && carX>0 && pedX>0 && !b.FindPlayer(1); }));
+        CHECK(until([&] { return cars && people && carX>.5f && pedX>.5f && !b.FindPlayer(1); }));
         float x = carX, y = pedX;
         CHECK(until([&] { return carX>x+.1f && pedX>y+.1f; }));
         CHECK(provider == world_sync::kHeadless);
