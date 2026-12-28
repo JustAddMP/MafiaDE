@@ -8,6 +8,7 @@
 #include "game/ped_model.h"
 #include "game/police_model.h"
 #include "game/car_damage.h"
+#include "game/explosion_model.h"
 #include "game/door_model.h"
 #include "game/parked_cars.h"
 #include <chrono>
@@ -99,6 +100,13 @@ int Changes(const std::string& address, bool restore) {
     Session user(socket,NativeConfig("Witness"));
     Lobby lobby;
     lobby.Attach(user);
+    bool hidden=false, empty=false;
+    user.On(boom::kMsgDestroyed,[&](PlayerId from,ByteReader& r) {
+        hidden=!from && r.Str(64)=="barrel_1" && r.F32()==6 && r.F32()==4 && r.F32()==0 && r.AtEnd();
+    });
+    user.On(0x0108,[&](PlayerId from,ByteReader& r) {
+        if (!from && r.U8()==1 && r.Str(256)=="PvP rounds left this life: 0") empty=true;
+    });
     bool parkedCar=false, removed=false, dead=false, damaged=false, locked=false, corrected=false;
     bool survivor=false, duplicate=false, seenWalker=false;
     user.On(traffic::kMsgSpawn,[&](PlayerId from,ByteReader& r) {
@@ -161,7 +169,7 @@ int Changes(const std::string& address, bool restore) {
     car_damage::CarRef ref{car_damage::CarRef::kTraffic,0,3};
     if (restore) {
         CHECK(user.SendToHost(car_damage::kMsgRequest,car_damage::WriteRequest(ref),Reliability::Reliable));
-        CHECK(wait([&]{return locked && damaged && parkedCar;}));
+        CHECK(wait([&]{return locked && damaged && parkedCar && hidden;}));
         CHECK(!duplicate && !seenWalker);
         std::puts("PASS resumed lock, parked car, part damage, retired traffic and pedestrian");
     } else {
@@ -194,7 +202,13 @@ int Changes(const std::string& address, bool restore) {
         update.partCount=4;
         update.parts={{uint8_t{2},uint8_t{90}}};
         CHECK(user.SendToHost(car_damage::kMsgReport,car_damage::Write(update),Reliability::Reliable));
-        CHECK(wait([&]{return locked && dead && damaged;}));
+        boom::Explosion blast;
+        blast.kind=boom::Kind::Object;
+        blast.seq=1;
+        blast.object="barrel_1";
+        blast.pos={6,4,0};
+        CHECK(user.Broadcast(boom::kMsgExplosion,boom::PackExplosion(blast),Reliability::Reliable));
+        CHECK(wait([&]{return locked && dead && damaged && hidden;}));
         std::this_thread::sleep_for(std::chrono::milliseconds(60));
         door.seq++;
         door.act=doors::Act::Open;
@@ -204,13 +218,14 @@ int Changes(const std::string& address, bool restore) {
         CHECK(user.SendToHost(doors::kMsgEvent,denied.Span(),Reliability::Reliable));
         CHECK(wait([&]{return corrected;}));
         p.flags=0;
+        p.shots=2;
         CHECK(sample(101));
         ByteWriter req;
         doors::WriteRequest(req,{{4,0,0},doors::Reason::Join});
         locked=false;
         CHECK(user.SendToHost(doors::kMsgSnapRequest,req.Span(),Reliability::Reliable));
-        CHECK(wait([&]{return locked;}));
-        std::puts("PASS handover before driver sample, death, lock correction and damage");
+        CHECK(wait([&]{return locked && empty;}));
+        std::puts("PASS handover before driver sample, death, lock correction, damage, scenery and ammo");
     }
     user.Leave();
     return 0;

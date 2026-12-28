@@ -1,5 +1,6 @@
 #pragma once
 #include "game/door_model.h"
+#include "game/explosion_model.h"
 #include "game/parked_cars.h"
 #include "game/car_damage.h"
 #include "game/player_state.h"
@@ -17,6 +18,7 @@ struct WorldState {
     std::map<parked::Key,parked::Car> cars;
     std::vector<doors::SnapEntry> changes;
     std::set<uint16_t> removed;
+    std::set<std::string> destroyed;
     std::map<uint16_t,car_damage::Update> damage;
 
     static bool ValidCar(const parked::Car& c) {
@@ -100,6 +102,8 @@ struct WorldState {
             w.U16(static_cast<uint16_t>(body.size()));
             w.Bytes(body);
         }
+        w.U8(static_cast<uint8_t>(destroyed.size()));
+        for (auto& name:destroyed) w.Str(name);
         out << "WORLD2 ";
         constexpr char hex[]="0123456789abcdef";
         for (auto v : w.Span()) out << hex[v>>4] << hex[v&15];
@@ -141,7 +145,15 @@ struct WorldState {
             if (!r.Bytes(data.data(),len) || !car_damage::Read(data.data(),len,d) ||
                 d.ref.id>count || !Damage(d)) return false;
         }
-        return r.Ok() && r.AtEnd() && damage.size()==n;
+        if (!r.Ok() || damage.size()!=n) return false;
+        if (r.AtEnd()) return true;
+        n=r.U8();
+        if (n>64) return false;
+        for (int i=0;i<n;++i) {
+            auto name=r.Str(64);
+            if (!boom::SafeName(name,64) || !destroyed.insert(name).second) return false;
+        }
+        return r.Ok() && r.AtEnd();
     }
 };
 }

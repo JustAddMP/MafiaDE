@@ -20,6 +20,7 @@
 #include <cstring>
 #include <fstream>
 #include <mutex>
+#include <map>
 #include <sstream>
 #include <string>
 #include <vector>
@@ -60,6 +61,8 @@ struct Shared {
     uint32_t localId = 0;
     std::vector<InExplosion> inExplosions;  // network -> Lua
     std::vector<InCar> inCars;
+    std::map<std::string,Vec3> destroyed;
+    double nextHide=0;
     std::vector<Explosion> outExplosions;  // main thread -> network
     std::vector<std::pair<CarBlast, uint32_t>> outCars;  // (blast, host traffic entity id for CarWhat::Traffic)
     std::string luaStatus;
@@ -366,6 +369,13 @@ void MainTick(lua_State* L, float dt) {
         char buf[320];
         std::snprintf(buf, sizeof buf, "S %d %d %u\n", active ? 1 : 0, sh.isHost ? 1 : 0, sh.localId);
         cmds = buf;
+        if (active && now>=sh.nextHide) {
+            sh.nextHide=now+2;
+            for (auto& [name,pos]:sh.destroyed) {
+                std::snprintf(buf,sizeof buf,"D %s %.3f %.3f %.3f\n",name.c_str(),pos.x,pos.y,pos.z);
+                cmds+=buf;
+            }
+        }
         for (const auto& in : sh.inExplosions) {
             const Explosion& e = in.e;
             std::snprintf(buf, sizeof buf, "E %u %u %u %u %.3f %.3f %.3f %s %u %s\n", in.from, e.seq,
@@ -470,12 +480,22 @@ void ExplosionSync::Install() {
 void ExplosionSync::Attach(net::Session& session) {
     _session = &session;
     _inbox.Clear();
+    session.On(kMsgDestroyed, [](net::PlayerId from, net::ByteReader& r) {
+        if (from!=net::kHostPlayer || world_sync::source.load()!=world_sync::kHeadless) return;
+        auto name=r.Str(64);
+        Vec3 p{r.F32(),r.F32(),r.F32()};
+        if (!r.Ok() || !r.AtEnd() || !SafeName(name,64) || !Coord(p.x) || !Coord(p.y) || !Coord(p.z)) return;
+        auto& sh=S();
+        std::lock_guard lock(sh.mu);
+        if (sh.destroyed.size()<64 && sh.destroyed.emplace(name,p).second) sh.nextHide=0;
+    });
     session.On(kMsgExplosion, &OnExplosion);
     session.On(kMsgCarExploded, &OnCarExploded);
 }
 
 void ExplosionSync::Detach() {
     if (_session) {
+        _session->Off(kMsgDestroyed);
         _session->Off(kMsgExplosion);
         _session->Off(kMsgCarExploded);
     }
@@ -483,6 +503,7 @@ void ExplosionSync::Detach() {
     Shared& sh = S();
     std::lock_guard lock(sh.mu);
     sh.active = false;
+    sh.destroyed.clear();
     sh.inExplosions.clear();
     sh.inCars.clear();
     sh.outExplosions.clear();

@@ -136,6 +136,7 @@ class Simulation {
     }
 public:
     WorldState world;
+    std::map<std::string,Point> objects;
     bool Nearby(uint16_t id, Point pos, float range, bool walker=false) const {
         if (!id || id>actors.size()) return false;
         auto& a=actors[id-1];
@@ -159,6 +160,7 @@ public:
     }
     bool Load(std::istream& file) {
         Routes graph;
+        std::map<std::string,Point> props;
         std::vector<Actor> parsed;
         std::string line;
         while (std::getline(file,line)) {
@@ -166,6 +168,14 @@ public:
             std::istringstream in(line.substr(0,line.find('#')));
             std::string kind;
             if (!(in>>kind)) continue;
+            if (kind=="object") {
+                Point pos;
+                std::string name,extra;
+                if (props.size()>=64 || !(in>>name>>pos.x>>pos.y>>pos.z) || in>>extra ||
+                    !boom::SafeName(name,64) || name=="-" || !(Distance({},pos)<50000) ||
+                    !props.emplace(name,pos).second) return false;
+                continue;
+            }
             Actor a;
             bool lane = kind=="road" || kind=="walk";
             if (lane) {
@@ -199,6 +209,7 @@ public:
         }
         if (parsed.empty() || !file.eof() || file.bad()) return false;
         world = {};
+        objects=std::move(props);
         routes = std::move(graph);
         actors = std::move(parsed);
         pending = 0;
@@ -229,6 +240,7 @@ public:
         }
         WorldState changes;
         if (!changes.Read(in,restored.size())) return false;
+        for (auto& name:changes.destroyed) if (!objects.contains(name)) return false;
         for (auto id : changes.removed) restored[id-1].retired=true;
         for (auto& [id,d] : changes.damage) {
             auto& a=restored[id-1];

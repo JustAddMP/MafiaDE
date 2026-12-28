@@ -560,15 +560,27 @@ end
 -- ---------------------------------------------------------------------------------------------------------------
 -- Entry point
 -- ---------------------------------------------------------------------------------------------------------------
+-- Replay the missing scenery only. Streamed entities are checked again
+-- periodically by the server snapshot cache, without generating a fresh blast.
+function B.HideDestroyed(f)
+  local o = game.entitywrapper:GetEntityByName(f[2])
+  if not valid(o) then return end
+  local q = o:GetPos()
+  local x, y, z = q.x - tonumber(f[3]), q.y - tonumber(f[4]), q.z - tonumber(f[5])
+  if x*x + y*y + z*z <= 16 then o:Hide() end
+end
+
 function B.Update(dt, cmds)
   B.events = {}
   local active = false
-  local remote, cars = {}, {}
+  local remote, cars, hidden = {}, {}, {}
   for line in string.gmatch(cmds, "[^\n]+") do
     local f = {}
     for w in string.gmatch(line, "%S+") do f[#f + 1] = w end
     if f[1] == "S" then
       active = f[2] == "1"
+    elseif f[1] == "D" then
+      hidden[#hidden+1] = f
     elseif f[1] == "E" then
       remote[#remote + 1] = f
     elseif f[1] == "C" then
@@ -582,6 +594,7 @@ function B.Update(dt, cmds)
     end
     return ""
   end
+  for _, f in ipairs(hidden) do pcall(B.HideDestroyed, f) end
   local good, err = pcall(B.Watch)
   if not good then log("watch error: " .. tostring(err)) end
   pcall(B.RestoreTick)

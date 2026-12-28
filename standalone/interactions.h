@@ -32,6 +32,13 @@ class Interactions {
             session.SendTo(to,parked::kMsgParkedCars,w.Span(),Reliability::Reliable);
         }
     }
+    void Hide(PlayerId to, const std::string& name) {
+        const auto& pos=sim.objects.at(name);
+        ByteWriter w;
+        w.Str(name);
+        w.F32(pos.x); w.F32(pos.y); w.F32(pos.z);
+        session.SendTo(to,boom::kMsgDestroyed,w.Span(),Reliability::Reliable);
+    }
     void Doors(PlayerId to) {
         if (sim.world.changes.empty()) return;
         ByteWriter w;
@@ -63,7 +70,10 @@ public:
         auto& g=peers[id];
         if (ready && !g.ready) {
             Cars(id,sim.world.Parked());
-            if (routes) Doors(id);
+            if (routes) {
+                Doors(id);
+                for (auto& name:sim.world.destroyed) Hide(id,name);
+            }
         }
         g.ready=ready;
     }
@@ -113,6 +123,17 @@ public:
         return true;
     }
     void Attach() {
+        session.On(boom::kMsgExplosion,[this](PlayerId id,ByteReader& r) {
+            auto& g=peers[id];
+            boom::Explosion e;
+            if (!g.ready || Now()-g.sampled>.75 || !boom::ReadExplosion(r,e) || !r.AtEnd() ||
+                e.kind!=boom::Kind::Object) return;
+            auto found=sim.objects.find(e.object);
+            if (found==sim.objects.end() || Distance(found->second,g.pos)>120 ||
+                Distance(found->second,{e.pos.x,e.pos.y,e.pos.z})>4) return;
+            if (sim.world.destroyed.insert(e.object).second)
+                for (PlayerId i=1;i<kMaxPlayers;++i) if (peers[i].ready) Hide(i,e.object);
+        });
         session.On(doors::kMsgSnapRequest,[this](PlayerId id,ByteReader& r) {
             doors::SnapRequest q;
             auto& g=peers[id];

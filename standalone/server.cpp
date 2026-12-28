@@ -55,7 +55,7 @@ std::string Decode(std::string_view hex) {
 struct Guest {
     uint32_t generation = 0;
     std::string name;
-    int health = 100;
+    int health = 100, notifiedRounds = -1;
     ambient::Point previous{}, velocity{};
     double sampled = 0, lastWanted = 0;
     uint16_t wantedSeq = 0;
@@ -236,6 +236,19 @@ struct Room {
         };
         return true;
     }
+    int rounds=-1;
+    bool LoadAmmo() {
+        const auto raw=std::getenv("JUSTADDMP_AMMO");
+        if (!raw) return true;
+        unsigned n=0;
+        if (!Number(raw,n) || n>10000) return false;
+        rounds=static_cast<int>(n);
+        return true;
+    }
+    void Refill(PlayerId id) {
+        rules.SetAmmo(id,rounds);
+        guests[id].notifiedRounds=-1;
+    }
     server::Rules rules;
     Guest guests[kMaxPlayers];
     Dedicated host;
@@ -289,6 +302,7 @@ struct Room {
             auto& guest = guests[p.id];
             guest = {};
             guest.generation = p.joinSeq;
+            Refill(p.id);
             if (session.accountPassword) guest.account = p.name;
             guest.name = Text(p.name) && p.name.size() <= 64 ? p.name : "Guest";
             const uint8_t version[] = {1};
@@ -315,6 +329,7 @@ struct Room {
         auto& g = guests[id];
         const int hp = rules.State().Health(id);
         if (!g.generation || hp < 0 || hp == g.health) return;
+        if (!g.health && hp>0) Refill(id);
         g.health = hp;
         g.respawnAt = hp ? 0 : Now() + 5;
         g.Emit(id, hp ? "playerUpdate" : "playerDeath");
@@ -375,6 +390,15 @@ struct Room {
                 rules.TakeCorrection(i);
                 const uint8_t respawn[] = {3};
                 session.SendTo(i, 0x0108, respawn, Reliability::Reliable);
+            }
+            int left=rules.Ammo(i);
+            auto& guest=guests[i];
+            if (guest.ready && left>=0 && left!=guest.notifiedRounds && guest.health &&
+                (guest.notifiedRounds<0 || !left || (left<=5 && guest.notifiedRounds>5))) {
+                ByteWriter notice;
+                notice.U8(1);
+                notice.Str("PvP rounds left this life: "+std::to_string(left));
+                if (session.SendTo(i,0x0108,notice.Span(),Reliability::Reliable)) guest.notifiedRounds=left;
             }
             const auto weapon = rules.TakeWeaponCorrection(i);
             if (!weapon.empty()) {
@@ -447,6 +471,10 @@ int main(int argc, char** argv) {
         else if (arg != "--port" || ++i == argc || !Number(argv[i], port) || port > 65535) return 2;
     }
     Room room(lan, pvp);
+    if (!room.LoadAmmo()) {
+        std::cerr << "Invalid JUSTADDMP_AMMO (0 to 10000)\n";
+        return 2;
+    }
     if (!room.LoadRoutes()) {
         std::cerr << "Invalid JUSTADDMP_ROUTES file\n";
         return 1;

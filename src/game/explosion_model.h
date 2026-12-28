@@ -29,6 +29,7 @@
 
 namespace mc::game::boom {
 
+constexpr uint16_t kMsgDestroyed = 0x0244;  // dedicated -> guest, named scenery already destroyed; no blast
 constexpr uint16_t kMsgExplosion = 0x0240;    // sender -> everyone (Broadcast; the host relays), reliable
 constexpr uint16_t kMsgCarExploded = 0x0241;  // sender -> everyone (Broadcast), reliable
 

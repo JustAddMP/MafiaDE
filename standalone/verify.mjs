@@ -131,11 +131,13 @@ async function scenario(mode) {
   delete env.JUSTADDMP_ACCOUNTS
   env.JUSTADDMP_ROUTES = routes
   if (mode !== 'junction') {
+    env.JUSTADDMP_AMMO = "2"
     env.JUSTADDMP_STATE = state
     writeFileSync(routes, [
       'car 1 taxi 0 0 0 200 0 0 200 40 0',
       'ped 1 - 0 8 0 200 8 0 200 60 0',
-      'car 2 taxi 0 16 0 200 16 0 200 80 0'
+      'car 2 taxi 0 16 0 200 16 0 200 80 0',
+      'object barrel_1 6 4 0'
     ].join('\n'))
   } else writeFileSync(routes, [
     'police 9 patrol 0 10 0 8 10 0 80 10 0 80 40 0',
