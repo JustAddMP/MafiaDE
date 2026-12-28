@@ -226,6 +226,43 @@ class ImpactTiming(unittest.TestCase):
 
 
 class SeatAdapter(unittest.TestCase):
+    def test_server_correction(self):
+        from lupa.lua51 import LuaRuntime
+        lua = LuaRuntime()
+        source = (root / "src/game/player_sync.lua").read_text(encoding="utf8")
+        handler = source[source.index("function M.ServerCorrection("):source.index("function M.Update(dt, cmds)")]
+        lua.execute("""
+        M = { now=10, inWorldAt=1, friendlyFire=true }
+        local DOWN_HEALTH = 12
+        function V(x,y,z) return {x=x, y=y, z=z} end
+        """ + handler + """
+        local p = {pos=V(15,0,0),health=80}
+        function p:IsDeath() return false end
+        function p:GetOwner() return self.car end
+        function p:GetPos() return self.pos end
+        function p:SetPos(v) self.pos=v end
+        function p:LockControls(lock) self.lock=lock end
+        local snap = {"SC","1","100","1","2","3","15","0","0"}
+        p.car = {}
+        M.ServerCorrection(p,snap)
+        assert(p.pos.x == 15)
+        p.car=nil
+        M.ServerCorrection(p,snap)
+        assert(p.pos.x==1 and p.pos.z==3)
+        p.pos=V(35,0,0)
+        M.ServerCorrection(p,snap)
+        assert(p.pos.x==35)
+        M.ServerCorrection(p,{"SC","2","60"})
+        assert(p.health==60)
+        M.ServerCorrection(p,{"SC","2","100"})
+        assert(p.health==60)
+        M.ServerCorrection(p,{"SC","2","0"})
+        assert(p.health==1)
+        M.down={}
+        M.ServerCorrection(p,{"SC","4","100"})
+        assert(p.health==100 and not M.down and p.lock==false)
+        """)
+
     def test_authoritative_seat_denial(self):
         from lupa.lua51 import LuaRuntime
         lua = LuaRuntime()

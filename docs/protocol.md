@@ -121,8 +121,10 @@ Code: `src/game/player_sync.{h,cpp}` (C++: wire format, buffering, interpolation
 | 0x0104 | ParkedCars | host -> a player who joined or came back (`SendTo`) | R | u8 version (1), u8 count (<= 24), count x { u8 keyOwner, u32 vehId, str model, f32 x, y, z, f32 qx, qy, qz, qw, u8 flags } (0.16.0; see "Parked cars for late joiners") |
 | 0x0105 | ServerReplay | host -> newcomer | R | u8 origin, u16 model byte length, PlayerModel (if present), PlayerState (if present, remainder) |
 | 0x0106 | SeatDenied | host -> claimant (including local) | R | u8 keyOwner, u32 vehId, u8 seat, u8 keeper |
-| 0x0107 | reserved (player sync events, sync architecture package `players`) | | | |
-| 0x0108-0x01FF | reserved (phase 3 events) | | | |
+| 0x0107 | ServerCorrection | host -> claimant | R | u8 kind (1 position, 2 damage, 4 health assignment), u32 rejected sample stamp, u8 health, f32 accepted xyz, f32 rejected xyz |
+| 0x0108 | ServerCommand | dedicated host -> player | R | u8 op, then 1 str notice (256), 2 u8 HP, 3 respawn (no payload), or 4 str model (96) |
+| 0x0109 | DedicatedHello | dedicated host -> player | R | u8 version (1) |
+| 0x010A-0x01FF | reserved (phase 3 events) | | | |
 
 PlayerState v5 carries a complete sample in each datagram. Positions and velocities use
 signed zigzag varints (vi), rounded to 1/256 m and 1/128 m/s respectively. Heading,
@@ -1509,18 +1511,25 @@ Only declared message routes are permitted. Guest world requests go to the host 
 decision. Only the host may publish the mission, world, enemies, traffic, pedestrians and door snapshots.
 
 - PlayerState uses millisecond stamps with wraparound. The movement allowance starts at 12 m, replenishing
-  at 30 m/s on foot or 150 m/s in vehicles. A gap of at least 500 ms since the last accepted sample permits
-  a new baseline for a checkpoint load, respawn or leash teleport.
+  at 30 m/s on foot or 150 m/s in vehicles. A discontinuity requires a gap of at least 500 ms since the last
+  accepted sample and two nearby samples with increasing stamps less than 500 ms apart. This accommodates
+  checkpoint loads, respawns and leash teleports. A smaller overrun on foot can trigger a return to the last
+  accepted position. The client ignores stale corrections, including a position correction if already more than
+  4 m from the rejected point. Solo private sessions publish normal state without moving the local actor.
 - The first accepted live claim wins a seat. A rejected sample changes no accepted state. Seat 9 is transitional.
   Exit, death, disconnect and replacement release claims. A denied player gets a reliable correction, repeated
   at most once per 350 ms while the conflict persists. The client requests an exit only for the matching key and
   seat. Shared vehicle damage belongs to the driver or last parked driver. The key owner supplies the look.
 - The host validates Hit routing, source, amount, direction, friendly fire and a 300 m PvP distance bound.
-  Only the host may originate NPC hits. Accepted damage updates the server health estimate. The next accepted
-  native sample reconciles it because the game handles armour, covered NPC hits, downing, healing and respawns.
+  Only the host may originate NPC hits. PvP damage caps health for 600 ms. After 200 ms a higher report gets a
+  reliable correction. A guest reporting zero may respawn after 4.5 s of the normal five-second down period.
+  Native NPC hit coverage and later medkit use still reconcile through player samples. Explicit server health
+  assignments pin the requested value for 600 ms unless a hit supersedes it. Only a dedicated server that
+  announced itself may issue ServerCommand. Server model overrides last for the session and leave the local
+  settings file unchanged.
 - Newcomers and rejoining players receive the current accepted model and state for each other active player
   alongside the existing subsystem snapshots. Disconnection clears the slot's replay data and ownership.
 
 The game still simulates movement, physics and the local damage response. The server does not independently
-prove line of sight, reconstruct collisions, validate healing or prevent deliberate gaps in movement updates.
+prove line of sight, reconstruct collisions, validate later healing or prevent deliberate gaps in movement updates.
 Use trusted peers. The baseline and seat exit require live checks for engine behaviour and timing.

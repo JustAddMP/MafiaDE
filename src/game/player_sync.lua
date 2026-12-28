@@ -5923,6 +5923,36 @@ function M.SeatDenied(player, denied)
   pcall(player.GetOffVehicle, player)
 end
 
+-- Reconcile only the actor that generated the sample, never a car, a cutscene or a reloaded world.
+function M.ServerCorrection(p, f)
+  local kind, hp = tonumber(f[2]), tonumber(f[3])
+  if p:IsDeath() or M.cutscene then return end
+  if kind == 4 then
+    -- An explicit server health command may heal. A normal hit correction can only lower health.
+    if M.down and hp > DOWN_HEALTH then
+      M.down = nil
+      pcall(p.LockControls, p, false)
+    end
+    p.health = math.max(1, hp)
+    M.undoTo = nil
+    return
+  end
+  if M.down or M.died or not M.inWorldAt or M.now - M.inWorldAt < 0.5 then return end
+  if kind == 2 then
+    if M.friendlyFire and (tonumber(p.health) or 0) > hp then
+      -- The native game handles death. A guest stays alive to enter the normal down/respawn path.
+      if hp > 0 or not M.isHost then p.health = math.max(1, hp) end
+      if M.undoTo then M.undoTo = math.min(M.undoTo, p.health) end
+    end
+  elseif kind == 1 and not M.my and not p:GetOwner() then
+    local q = p:GetPos()
+    local dx, dy, dz = q.x - tonumber(f[7]), q.y - tonumber(f[8]), q.z - tonumber(f[9])
+    if dx * dx + dy * dy + dz * dz <= 16 then
+      p:SetPos(V(tonumber(f[4]), tonumber(f[5]), tonumber(f[6])))
+    end
+  end
+end
+
 function M.Update(dt, cmds)
   M.now = M.now + dt
   M.events = {}
@@ -5950,7 +5980,7 @@ function M.Update(dt, cmds)
   end
   local enter, aimInput, active, host = false, false, false, false
   local hits = {}
-  local denied
+  local denied, correction
   for line in string.gmatch(cmds, "[^\n]+") do
     local f = {}
     for w in string.gmatch(line, "%S+") do f[#f + 1] = w end
@@ -6031,6 +6061,8 @@ function M.Update(dt, cmds)
       M.localId = f[2] or M.localId
       active, host = true, f[3] == "1"
       M.friendlyFire = f[4] ~= "0"
+    elseif op == "SC" then
+      correction = f
     elseif op == "SD" then
       denied = f
     elseif op == "H" then
@@ -6095,6 +6127,10 @@ function M.Update(dt, cmds)
     local good, err = pcall(M.CarsUpdate, player)
     if not good then logErr("cars", err) end
     if good and denied then M.SeatDenied(player, denied) end
+    if good and correction then
+      local ok, why = pcall(M.ServerCorrection, player, correction)
+      if not ok then logErr("server correction", why) end
+    end
     for _, pp in pairs(M.pup) do
       if pp.st == "alive" and M.cutscene then
         -- a cutscene plays here (or the host's holds us; mission_sync.lua): puppets must not stand in it. M.Drive

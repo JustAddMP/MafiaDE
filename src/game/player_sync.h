@@ -34,6 +34,7 @@ public:
     // Picks another character (CO-OP panel): saved as `model =` in MafiaCoop.ini, our own player switches as soon as
     // the game runs (the pause menu holds the game), and everyone else's puppet of us follows (PlayerModel message)
     // once the pick has stayed for a second or the panel is closed (game/model_change.h: not one puppet per step).
+    static void ModelChanged();  // temporary server override, never persisted
     static void SetModel(const std::string& model);
     // A frame of a panel with the CHARACTER rows (core asks GameModule::PanelOptions every frame while it is open).
     static void PanelShown();

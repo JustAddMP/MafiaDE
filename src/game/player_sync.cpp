@@ -1,6 +1,7 @@
 #include "game/player_sync.h"
 #include "game/player_state.h"
 #include "game/server_rules.h"
+#include "game/dedicated_client.h"
 #include "game/sectors_guard.h"
 
 #include "core/config.h"
@@ -252,7 +253,10 @@ std::string ProfileFor(const Shared& sh, net::PlayerId id) {
 }
 
 // Our own pick: `model` from MafiaCoop.ini / --model / the CO-OP panel (Config::Set), "" = default for our id.
-std::string LocalModelSetting() { return core::Config::Get().GetString("model"); }
+std::string LocalModelSetting() {
+    const auto overrideModel = DedicatedClient::Model();
+    return overrideModel.empty() ? core::Config::Get().GetString("model") : overrideModel;
+}
 
 // A remote player's character change that is due (model_change.h Gate) becomes what his puppet is made of (under
 // the lock). The Lua glue sees the new profile in his next "T" line and replaces the puppet (player_sync.lua
@@ -1880,7 +1884,8 @@ void PlayerSync::Attach(net::Session& session) {
     _rules = {};
     session.authorizeApp = [](uint16_t msg, net::PlayerId from, net::PlayerId target,
                               std::span<const uint8_t> data, net::Reliability rel) {
-        return _rules.Allow(msg, from, target, data, rel, Now(), msg != kMsgHit || FriendlyFire());
+        return _rules.Allow(msg, from, target, data, rel, Now(), msg != kMsgHit || FriendlyFire(),
+                            _session->IsPrivate());
     };
     session.On(server::kReplay, [](net::PlayerId from, net::ByteReader& r) {
         const auto id = r.U8();
@@ -1896,6 +1901,17 @@ void PlayerSync::Attach(net::Session& session) {
             net::ByteReader state(body.subspan(modelSize));
             OnState(id, state);
         }
+    });
+    session.On(server::kCorrection, [](net::PlayerId from, net::ByteReader& r) {
+        server::Correction c;
+        if (from != net::kHostPlayer || !server::ReadCorrection(r, c)) return;
+        const auto now = static_cast<uint32_t>(static_cast<uint64_t>(Now() * 1000));
+        // The rejected stamp is on our own clock, so this also works across the millisecond wrap.
+        if (c.flags != server::kAdminHealth && now - c.stamp > 450) return;
+        Shared& sh = S();
+        std::lock_guard lock(sh.mu);
+        AppendLine(sh.inCmds, kMaxInCmds, "SC %u %u %.3f %.3f %.3f %.3f %.3f %.3f\n", c.flags, c.health,
+                   c.position[0], c.position[1], c.position[2], c.rejected[0], c.rejected[1], c.rejected[2]);
     });
     session.On(server::kSeatDenied, [](net::PlayerId from, net::ByteReader& r) {
         const auto owner = r.U8();
@@ -1931,6 +1947,7 @@ void PlayerSync::Detach() {
         _rules = {};
         _session->Off(server::kReplay);
         _session->Off(server::kSeatDenied);
+        _session->Off(server::kCorrection);
         _session->Off(kMsgPlayerState);
         _session->Off(kMsgCarParked);
         _session->Off(kMsgHit);
@@ -2146,6 +2163,12 @@ void PlayerSync::Tick(float, bool enterDown, bool aimDown) {
     }
     if (active && _session->IsHost()) {
         for (net::PlayerId id = 0; id < net::kMaxPlayers; ++id) {
+            const auto correction = _rules.TakeCorrection(id);
+            if (correction.flags) {
+                net::ByteWriter update(30);
+                server::WriteCorrection(update, correction);
+                _session->SendTo(id, server::kCorrection, update.Span(), net::Reliability::Reliable);
+            }
             const auto d = _rules.TakeDenial(id);
             if (!d.entity) continue;
             net::ByteWriter w(7);
@@ -2274,6 +2297,12 @@ void PlayerSync::GetTags(std::vector<NameTag>& out) {
         if (name == sh.names.end()) continue;
         out.push_back({name->second, t.x, t.y, t.dist});
     }
+}
+
+void PlayerSync::ModelChanged() {
+    Shared& sh = S();
+    std::lock_guard lock(sh.mu);
+    sh.outbox.Picked(Now());
 }
 
 void PlayerSync::SetModel(const std::string& model) {
