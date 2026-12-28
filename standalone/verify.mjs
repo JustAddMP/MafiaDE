@@ -126,11 +126,18 @@ async function run(pass, priorHour) {
     assert.equal(status, 0)
   }
 }
-async function intersection() {
+async function scenario(mode) {
   const env = environment(false)
   delete env.JUSTADDMP_ACCOUNTS
   env.JUSTADDMP_ROUTES = routes
-  writeFileSync(routes, [
+  if (mode !== 'junction') {
+    env.JUSTADDMP_STATE = state
+    writeFileSync(routes, [
+      'car 1 taxi 0 0 0 200 0 0 200 40 0',
+      'ped 1 - 0 8 0 200 8 0 200 60 0',
+      'car 2 taxi 0 16 0 200 16 0 200 80 0'
+    ].join('\n'))
+  } else writeFileSync(routes, [
     'police 9 patrol 0 10 0 8 10 0 80 10 0 80 40 0',
     'road 8 10 0 8 -45 0 -25 -45 0',
     'ped 2 - 0 -16 0 5 -16 0 12 -16 0 12 -80 0',
@@ -147,7 +154,7 @@ async function intersection() {
   try {
     const [line] = await Promise.race([once(output,'line'),closed.then(()=>[null])])
     const {port} = JSON.parse(line)
-    const client = spawn(directory + '/probe.exe',[String(port),'junction'], {
+    const client = spawn(directory + '/probe.exe',[String(port),mode], {
       cwd, windowsHide:true, stdio:'inherit', timeout:18000
     })
     assert.equal((await once(client,'close'))[0],0)
@@ -165,7 +172,10 @@ try {
   checkRejections()
   await run(4, hour)
   assert.ok(savedHour() > hour, 'the clock must continue across restarts')
-  await intersection()
+  await scenario('junction')
+  unlinkSync(state)
+  await scenario('edit')
+  await scenario('restore')
   console.log('PASS native clock and route restart, exclusive writer and invalid checkpoint handling')
 } finally {
   for (const file of [accounts, climate, routes, state, state + '.lock', database, database + '-wal', database + '-shm']) {

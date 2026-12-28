@@ -7,6 +7,9 @@
 #include "game/traffic_model.h"
 #include "game/ped_model.h"
 #include "game/police_model.h"
+#include "game/car_damage.h"
+#include "game/door_model.h"
+#include "game/parked_cars.h"
 #include <chrono>
 #include <thread>
 #include <cstdio>
@@ -91,8 +94,132 @@ int Junction(const std::string& address) {
     return 0;
 }
 
+int Changes(const std::string& address, bool restore) {
+    UdpTransport socket;
+    Session user(socket,NativeConfig("Witness"));
+    Lobby lobby;
+    lobby.Attach(user);
+    bool parkedCar=false, removed=false, dead=false, damaged=false, locked=false, corrected=false;
+    bool survivor=false, duplicate=false, seenWalker=false;
+    user.On(traffic::kMsgSpawn,[&](PlayerId from,ByteReader& r) {
+        std::vector<traffic::SpawnInfo> list;
+        if (from || !traffic::ReadSpawns(r,list)) return;
+        for (auto& c:list) {
+            survivor |= c.net==3;
+            duplicate |= c.net==1;
+        }
+    });
+    user.On(ped::kMsgSpawn,[&](PlayerId from,ByteReader& r) {
+        std::vector<ped::PedSpawnInfo> list;
+        if (from || !ped::ReadSpawns(r,list)) return;
+        for (auto& p:list) seenWalker |= p.net==2;
+    });
+    user.On(traffic::kMsgDespawn,[&](PlayerId from,ByteReader& r) {
+        std::vector<uint16_t> list;
+        removed = !from && traffic::ReadDespawns(r,list) && list==std::vector<uint16_t>{1};
+    });
+    user.On(ped::kMsgDeath,[&](PlayerId from,ByteReader& r) {
+        uint16_t id;
+        ped::Vec3 pos;
+        dead=!from && ped::ReadDeath(r,id,pos) && id==2;
+    });
+    user.On(doors::kMsgApply,[&](PlayerId from,ByteReader& r) {
+        doors::Event e;
+        if (from || !doors::ReadEvent(r,e) || e.door.name!=777 || e.state!=doors::kLocked) return;
+        locked |= e.act==doors::Act::Lock && e.by==user.LocalId();
+        corrected |= e.act==doors::Act::Set && e.by==doors::kWorld;
+    });
+    user.On(doors::kMsgSnapshot,[&](PlayerId from,ByteReader& r) {
+        std::vector<doors::SnapEntry> list;
+        locked=!from && doors::ReadSnapshot(r,list) && list.size()==1 &&
+            list[0].door.name==777 && list[0].state==doors::kLocked;
+    });
+    user.On(parked::kMsgParkedCars,[&](PlayerId from,ByteReader& r) {
+        std::vector<parked::Car> list;
+        parkedCar=!from && parked::Read(r,list) && list.size()==1 &&
+            list.front().guid==730 && list.front().model=="taxi" && list.front().t[0]==4;
+    });
+    user.On(car_damage::kMsgDamage,[&](PlayerId from,ByteReader& r) {
+        car_damage::Update d;
+        std::vector<uint8_t> data(r.Remaining());
+        damaged=!from && r.Bytes(data.data(),data.size()) && car_damage::Read(data.data(),data.size(),d) &&
+            d.full && d.ref.id==3 && d.parts.size()==1 && d.parts[0].second==90;
+    });
+    auto wait=[&](auto ok) {
+        auto deadline=std::chrono::steady_clock::now()+std::chrono::seconds(4);
+        while (!ok() && std::chrono::steady_clock::now()<deadline) {
+            user.Poll();
+            std::this_thread::sleep_for(std::chrono::milliseconds(2));
+        }
+        return ok();
+    };
+    CHECK(user.Join(address));
+    CHECK(wait([&]{return lobby.InGame();}));
+    const uint8_t ready[]={1};
+    CHECK(user.SendToHost(world_sync::kPresence,ready,Reliability::Reliable));
+    CHECK(wait([&]{return survivor;}));
+    car_damage::CarRef ref{car_damage::CarRef::kTraffic,0,3};
+    if (restore) {
+        CHECK(user.SendToHost(car_damage::kMsgRequest,car_damage::WriteRequest(ref),Reliability::Reliable));
+        CHECK(wait([&]{return locked && damaged && parkedCar;}));
+        CHECK(!duplicate && !seenWalker);
+        std::puts("PASS resumed lock, parked car, part damage, retired traffic and pedestrian");
+    } else {
+        CHECK(wait([&]{return duplicate && seenWalker;}));
+        player_wire::PlayerState p;
+        p.pos[0]=p.cpos[0]=4;
+        p.health=100;
+        p.flags=player_wire::kInVehicle;
+        p.vehId=730;
+        p.keyOwner=user.LocalId();
+        p.model="taxi";
+        auto sample=[&](unsigned stamp) {
+            ByteWriter w;
+            player_wire::Write(w,p,stamp);
+            return user.Broadcast(0x0100,w.Span(),Reliability::Unreliable);
+        };
+        ByteWriter take;
+        take.U16(1); take.U8(p.keyOwner); take.U32(p.vehId);
+        CHECK(user.SendToHost(traffic::kMsgTaken,take.Span(),Reliability::Reliable));
+        CHECK(sample(1));
+        CHECK(wait([&]{return removed;}));
+        doors::Event door{1,7,doors::Act::Lock,doors::kLocked,{777,{5,0,0}},{}};
+        ByteWriter w;
+        doors::WriteEvent(w,door);
+        CHECK(user.SendToHost(doors::kMsgEvent,w.Span(),Reliability::Reliable));
+        CHECK(user.SendToHost(ped::kMsgKill,ped::PackKill(2),Reliability::Reliable));
+        car_damage::Update update;
+        update.ref=ref;
+        update.layout=17;
+        update.partCount=4;
+        update.parts={{uint8_t{2},uint8_t{90}}};
+        CHECK(user.SendToHost(car_damage::kMsgReport,car_damage::Write(update),Reliability::Reliable));
+        CHECK(wait([&]{return locked && dead && damaged;}));
+        std::this_thread::sleep_for(std::chrono::milliseconds(60));
+        door.seq++;
+        door.act=doors::Act::Open;
+        door.state=doors::kOpen;
+        ByteWriter denied;
+        doors::WriteEvent(denied,door);
+        CHECK(user.SendToHost(doors::kMsgEvent,denied.Span(),Reliability::Reliable));
+        CHECK(wait([&]{return corrected;}));
+        p.flags=0;
+        CHECK(sample(101));
+        ByteWriter req;
+        doors::WriteRequest(req,{{4,0,0},doors::Reason::Join});
+        locked=false;
+        CHECK(user.SendToHost(doors::kMsgSnapRequest,req.Span(),Reliability::Reliable));
+        CHECK(wait([&]{return locked;}));
+        std::puts("PASS handover before driver sample, death, lock correction and damage");
+    }
+    user.Leave();
+    return 0;
+}
+
 int main(int argc, char** argv) {
     CHECK(argc == 3 || argc == 4);
+    if (std::string_view(argv[2])=="edit" || std::string_view(argv[2])=="restore")
+        return Changes(std::string("127.0.0.1:")+argv[1],std::string_view(argv[2])=="restore");
     if (std::string_view(argv[2])=="junction") return Junction(std::string("127.0.0.1:")+argv[1]);
     const bool resumed = std::string_view(argv[2])=="4";
     const bool simulated = resumed || std::string_view(argv[2])=="3";
