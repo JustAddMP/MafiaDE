@@ -481,7 +481,18 @@ bool SendOne(Net& n) {
         case Net::Report:
         case Net::Request: {
             if (n.peer < 0 || n.peer == self) return false;
-            const auto b = n.kind == Net::Report ? Write(n.u) : WriteRequest(n.ref);
+            auto b = n.kind == Net::Report ? Write(n.u) : WriteRequest(n.ref);
+            if (n.kind==Net::Request && n.ref.kind==CarRef::kTraffic &&
+                world_sync::source.load()==world_sync::kHeadless) {
+                // A game-free authority has no model assets. Describe the local
+                // part layout so it can return a pristine initial snapshot.
+                net::ByteWriter w;
+                w.Bytes(b);
+                w.U32(n.u.layout);
+                w.U8(n.u.partCount);
+                w.U8(static_cast<uint8_t>(n.u.wheels.size()));
+                b=w.Take();
+            }
             const uint16_t id = n.kind == Net::Report ? kMsgReport : kMsgRequest;
             _bytes += b.size();
             ++(n.kind == Net::Report ? _txReport : _txRequest);
@@ -766,7 +777,16 @@ void MainTick(lua_State* L, float dt) {
         for (auto& u : out.broadcast) push(Net{Net::Broadcast, -1, std::move(u), {}});
         for (auto& [p, u] : out.to) push(Net{Net::To, p, std::move(u), {}});
         for (auto& [p, u] : out.reports) push(Net{Net::Report, p, std::move(u), {}});
-        for (auto& [p, r] : out.requests) push(Net{Net::Request, p, {}, r});
+        for (auto& [p, r] : out.requests) {
+            Net request{Net::Request,p,{},r};
+            if (r.kind==CarRef::kTraffic) for (const auto& in:inputs) if (in.ref==r) {
+                request.u.layout=in.local.layout;
+                request.u.partCount=static_cast<uint8_t>(std::min(kMaxParts,in.local.parts.size()));
+                request.u.wheels.resize(std::min(kMaxWheels,in.local.wheels.size()));
+                break;
+            }
+            push(std::move(request));
+        }
     }
     _hold.clear();
     _hold.insert(out.holdFire.begin(), out.holdFire.end());

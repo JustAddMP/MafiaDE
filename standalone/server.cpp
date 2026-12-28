@@ -171,6 +171,10 @@ struct Room {
             players.push_back({{pos[0],pos[1],pos[2]},p->entity ? 2.2f : .4f,
                                g.wanted && now-g.lastWanted<3,g.velocity,i});
         }
+        for (auto& [key,c]:simulation.world.cars) {
+            if (!(c.flags&parked::kWrecked)) players.push_back({{c.t[0],c.t[1],c.t[2]},2.2f});
+        }
+        interactions.Fires(now-lastStep);
         simulation.Advance(now-lastStep,players);
         lastStep = now;
         nextFrame = now+.05;

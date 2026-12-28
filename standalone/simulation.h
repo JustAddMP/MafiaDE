@@ -203,6 +203,9 @@ public:
         return c;
     }
     std::map<std::string,Point> objects;
+    bool Traffic(uint16_t id) const {
+        return id && id<=actors.size() && !actors[id-1].retired && !actors[id-1].Walker();
+    }
     bool Nearby(uint16_t id, Point pos, float range, bool walker=false) const {
         if (!id || id>actors.size()) return false;
         auto& a=actors[id-1];

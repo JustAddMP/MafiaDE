@@ -73,15 +73,20 @@ struct WorldState {
         if (old!=damage.end()) {
             auto& prev=old->second;
             if (prev.layout!=update.layout || prev.epoch!=update.epoch ||
-                prev.partCount!=update.partCount || prev.wheels.size()!=update.wheels.size()) return false;
+                prev.partCount!=update.partCount ||
+                (!prev.wheels.empty() && !update.wheels.empty() && prev.wheels.size()!=update.wheels.size())) return false;
             next=prev;
         }
         std::map<uint8_t,uint8_t> parts;
         for (auto [i,d] : next.parts) parts[i]=std::max(parts[i],d);
         for (auto [i,d] : update.parts) parts[i]=std::max(parts[i],d);
         next.parts.assign(parts.begin(),parts.end());
-        for (size_t i=0;i<next.wheels.size();++i) next.wheels[i]=std::max(next.wheels[i],update.wheels[i]);
+        if (next.wheels.empty()) next.wheels=update.wheels;
+        for (size_t i=0;i<update.wheels.size();++i) next.wheels[i]=std::max(next.wheels[i],update.wheels[i]);
+        if ((update.flags&kBurning) && !(next.flags&kBurning)) next.burnLeft=update.burnLeft;
         next.flags |= update.flags;
+        if (next.flags&kExploded) { next.flags=kExploded; next.burnLeft=0; }
+        else if (next.flags&kBurning) next.burnLeft=std::clamp(next.burnLeft,.01f,60.f);
         next.full=true;
         if (old!=damage.end() && Write(old->second)==Write(next)) return false;
         damage[id]=std::move(next);

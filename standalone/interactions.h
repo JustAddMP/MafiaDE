@@ -122,6 +122,20 @@ public:
         sim.world.Park(c);
         return true;
     }
+    void Fires(double elapsed) {
+        for (auto& [id,u]:sim.world.damage) {
+            if (!(u.flags&car_damage::kBurning)) continue;
+            u.burnLeft-=static_cast<float>(elapsed);
+            if (u.burnLeft>0) continue;
+            u.flags=car_damage::kExploded;
+            u.burnLeft=0;
+            sim.Disable(id);
+            auto pos=sim.Position(id);
+            boom::CarBlast event{boom::CarWhat::Traffic,std::to_string(id),{pos.x,pos.y,pos.z}};
+            session.Broadcast(boom::kMsgCarExploded,boom::PackCarBlast(event),Reliability::Reliable);
+            session.Broadcast(car_damage::kMsgDamage,car_damage::Write(u),Reliability::Reliable);
+        }
+    }
     void Attach() {
         session.On(boom::kMsgExplosion,[this](PlayerId id,ByteReader& r) {
             auto& g=peers[id];
@@ -190,6 +204,8 @@ public:
             car_damage::Update u;
             if (!r.Bytes(buf.data(),buf.size()) || !car_damage::Read(buf.data(),buf.size(),u)) return;
             auto net=static_cast<uint16_t>(u.ref.id);
+            // A witness can report a fire but only the authority can finish it.
+            if (u.flags & car_damage::kExploded) return;
             if (!sim.Nearby(net,g.pos,85) || !sim.world.Damage(u)) return;
             g.nextDamage=now+.04;
             auto& merged=sim.world.damage.at(net);
@@ -198,9 +214,22 @@ public:
         });
         session.On(car_damage::kMsgRequest,[this](PlayerId id,ByteReader& r) {
             if (!peers[id].ready || r.U8()!=car_damage::CarRef::kTraffic) return;
-            auto found=sim.world.damage.find(r.U16());
-            if (r.Ok() && r.AtEnd() && found!=sim.world.damage.end())
-                session.SendTo(id,car_damage::kMsgDamage,car_damage::Write(found->second),Reliability::Reliable);
+            auto net=r.U16();
+            if (!r.Ok() || !sim.Traffic(net)) return;
+            car_damage::Update clean;
+            clean.ref={car_damage::CarRef::kTraffic,0,net};
+            clean.full=true;
+            if (!r.AtEnd()) {
+                clean.layout=r.U32();
+                clean.partCount=r.U8();
+                auto wheels=r.U8();
+                if (!r.Ok() || !r.AtEnd() || clean.partCount>car_damage::kMaxParts ||
+                    wheels>car_damage::kMaxWheels) return;
+                clean.wheels.resize(wheels);
+            }
+            auto found=sim.world.damage.find(net);
+            auto& result=found==sim.world.damage.end()?clean:found->second;
+            session.SendTo(id,car_damage::kMsgDamage,car_damage::Write(result),Reliability::Reliable);
         });
     }
 private:
