@@ -255,7 +255,7 @@ struct Room {
         });
         session.authorizeApp = [this,pvp](uint16_t msg, PlayerId from, PlayerId to, auto bytes, Reliability rel) {
             if (msg == 0x0400 && (to >= kMaxPlayers || !guests[to].generation)) return false;
-            const bool ok = rules.Allow(msg, from, to, bytes, rel, Now(), pvp);
+            const bool ok = rules.AllowSession(session, msg, from, to, bytes, rel, Now(), pvp);
             if (ok && msg == 0x0100 && from && from<kMaxPlayers && provider==kHostPlayer) {
                 auto& g = guests[from];
                 const auto* p = rules.State().Find(from);

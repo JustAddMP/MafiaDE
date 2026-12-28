@@ -1881,8 +1881,7 @@ void PlayerSync::Attach(net::Session& session) {
     _rules = {};
     session.authorizeApp = [](uint16_t msg, net::PlayerId from, net::PlayerId target,
                               std::span<const uint8_t> data, net::Reliability rel) {
-        return _rules.Allow(msg, from, target, data, rel, Now(), msg != kMsgHit || FriendlyFire(),
-                            _session->IsPrivate());
+        return _rules.AllowSession(*_session, msg, from, target, data, rel, Now(), msg != kMsgHit || FriendlyFire());
     };
     session.On(server::kReplay, [](net::PlayerId from, net::ByteReader& r) {
         const auto id = r.U8();
