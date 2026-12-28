@@ -351,10 +351,10 @@ Message flow:
    With three or four players (0.15 multi-guest, `src/game/seats.h`, unit-tested by tests/seats_test.cpp): B takes a
    passenger seat that is free on his game **and** that no other player's state names (`mc_rideseat`): another
    passenger whose puppet was not seated on B's game yet (hidden, loading) made his seat look free, and both sat in
-   it. If two players still got into the same passenger seat (both pressed E at the same moment), the lower player id
-   keeps it: the other's game slides him to a seat that is free and unclaimed (`SlideToSeat`, checked twice a second,
-   `M.SeatTick`, trace `SEA`), or he stays when there is none (his puppet is then hidden on the others' games, as for
-   any seat taken).
+   it. If two players press E together, the server accepts the first valid claim and sends SeatDenied to the
+   other player. His client requests an exit if the same car and seat are still current. The local
+   `M.SeatTick` fallback (trace `SEA`) also checks twice per second for a conflicting passenger and tries
+   `SlideToSeat` for the higher id if another unclaimed seat is free. Only accepted claims reach other peers.
 3. **Get out / park.** A's PlayerState stops carrying K (on foot). The others stop moving K: their entity stays where
    it was (a parked car with normal physics, unlocked) and A's puppet climbs out. When A's car has stopped (speed
    < 0.3 m/s, or 8 s after getting out) A's game sends **CarParked** (reliable) with K and the final transform; the
@@ -373,7 +373,11 @@ Message flow:
    when the copy is lost; destroyed on A's game, it is blown up on ours. The rules: docs/game-api.md 15 "Mission
    car back", src/game/car_swap.h.
 
-Conflicts (one wheel, one driver; 0.16.0, src/game/seats.h `LocalWheel`, unit-tested in tests/seats_test.cpp; the
+Since 0.18.0 the server has the final say at the wheel too. The first valid claim stands, even if the other
+player has a lower id or owns the car key. A rejected claim never replaces the accepted driver. The older client
+rules below still let a player give way locally while entering or when the game moves a passenger.
+
+Local conflicts (one wheel, one driver; 0.16.0, src/game/seats.h `LocalWheel`, unit-tested in tests/seats_test.cpp; the
 2026-10-19 two-PC test had both players drive one car for 100 s, its damage bouncing between the games): when a game
 reads its own player in seat 0 of K while another player's state names seat 0 of K too,
 - and that player already drove K on this game, the reading is the game's **slide** (his puppet left the seat here:
@@ -1420,7 +1424,7 @@ Sessions take up to 4 players (host + 3 guests, core `kMaxPlayers`). What change
 | NPC hits on puppets | host NPCs -> any guest's puppet (as before); 0.15-0.16: a guest's own NPC -> any puppet on his game (retired: his NPCs without a host NPC are held) |
 | NpcStates2 | per guest by interest around his puppet (0.16.0; before: NpcStates broadcast, at most 48 in turns from each player's nearest) |
 | Guest-owned NPCs | retired (host authority): each guest holds his NPCs that no host NPC is; nothing is relayed (0.15-0.16: relay keys, hits forwarded to the owner, one owner per NPC) |
-| Seats | ride along skips seats the other players' states claim; the same passenger seat twice: the lower id keeps it, the other slides; the wheel of one car claimed by two other players: the current one keeps it |
+| Seats | Ride along skips seats claimed in other players' states. The first valid driver or passenger claim accepted by the server wins. The other claimant receives SeatDenied. |
 | Traffic | the host's game is the only traffic authority, with an interest set per guest (24 cars, 40 KB/s budget); a car near two guests has one net id; no guest's traffic, no guest -> guest traffic (0x0224-0x0227 retired, Unreleased; 0.16.0 had a region per guest); a guest who drops is a new peer when back and gets every near car spawned again |
 | Failed missions | a guest's failure is his own (MissionFail -> FailVerdict to him only, the others play on); the host's failure is everyone's (HostFailed broadcast); tests/fail_flow_test.cpp "3 guests" |
 | Story, cutscenes, saves | per guest by `(id, joinSeq)`: a newcomer or a reconnected guest gets state, save and cutscene; the others nothing extra |
