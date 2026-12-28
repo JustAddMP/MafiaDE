@@ -1,5 +1,6 @@
 #include "game/player_sync.h"
 #include "game/player_state.h"
+#include "game/server_rules.h"
 #include "game/sectors_guard.h"
 
 #include "core/config.h"
@@ -81,6 +82,7 @@ constexpr float kTeleport = 20.0f;          // metres between two snapshots: a t
 constexpr size_t kMaxInCmds = 64 * 1024;  // network -> Lua lines kept while the script tick does not run (paused)
 
 using namespace player_wire;
+server::Rules _rules;
 namespace motion = net::motion;
 namespace replica = net::replica;
 
@@ -384,7 +386,8 @@ void OnState(net::PlayerId from, net::ByteReader& r) {
     if (!Read(r, s, timeMs)) return;
     Shared& sh = S();
     std::lock_guard lock(sh.mu);
-    if (!sh.active || from == sh.localId) return;
+    // The reliable baseline may arrive in the poll that completes the join, before Tick flips sh.active.
+    if (!_session || !_session->IsActive() || from == _session->LocalId()) return;
     join::Mark(join::System::Player, from);
     Remote& rem = sh.remotes[from];
     const double now = Now();
@@ -1874,6 +1877,36 @@ void PlayerSync::Install() {
 void PlayerSync::Attach(net::Session& session) {
     _session = &session;
     _pacer = {};
+    _rules = {};
+    session.authorizeApp = [](uint16_t msg, net::PlayerId from, net::PlayerId target,
+                              std::span<const uint8_t> data, net::Reliability rel) {
+        return _rules.Allow(msg, from, target, data, rel, Now(), msg != kMsgHit || FriendlyFire());
+    };
+    session.On(server::kReplay, [](net::PlayerId from, net::ByteReader& r) {
+        const auto id = r.U8();
+        const auto modelSize = r.U16();
+        const auto body = r.Rest();
+        if (from != net::kHostPlayer || !r.Ok() || id >= net::kMaxPlayers || id == _session->LocalId() ||
+            !_session->FindPlayer(id) || modelSize > body.size()) return;
+        if (modelSize) {
+            net::ByteReader model(body.first(modelSize));
+            OnPlayerModel(id, model);
+        }
+        if (body.size() > modelSize) {
+            net::ByteReader state(body.subspan(modelSize));
+            OnState(id, state);
+        }
+    });
+    session.On(server::kSeatDenied, [](net::PlayerId from, net::ByteReader& r) {
+        const auto owner = r.U8();
+        const auto guid = r.U32();
+        const auto seat = r.U8();
+        const auto keeper = r.U8();
+        if (from != net::kHostPlayer || !r.Ok() || !r.AtEnd() || keeper >= net::kMaxPlayers) return;
+        Shared& sh = S();
+        std::lock_guard lock(sh.mu);
+        AppendLine(sh.inCmds, kMaxInCmds, "SD %u:%u %u %u\n", owner, guid, seat, keeper);
+    });
     session.On(kMsgPlayerState, &OnState);
     session.On(kMsgCarParked, &OnCarParked);
     session.On(kMsgHit, &OnHit);
@@ -1894,6 +1927,10 @@ void PlayerSync::Attach(net::Session& session) {
 
 void PlayerSync::Detach() {
     if (_session) {
+        _session->authorizeApp = {};
+        _rules = {};
+        _session->Off(server::kReplay);
+        _session->Off(server::kSeatDenied);
         _session->Off(kMsgPlayerState);
         _session->Off(kMsgCarParked);
         _session->Off(kMsgHit);
@@ -1934,6 +1971,7 @@ void PlayerSync::Detach() {
 }
 
 void PlayerSync::OnPlayerLeft(net::PlayerId id) {
+    _rules.Drop(id);
     Shared& sh = S();
     std::lock_guard lock(sh.mu);
     sh.remotes.erase(id);
@@ -2106,8 +2144,25 @@ void PlayerSync::Tick(float, bool enterDown, bool aimDown) {
             MC_LOG_INFO("sync: sent Hit to player %u (%s)", victim, line.c_str() + 3);
         }
     }
+    if (active && _session->IsHost()) {
+        for (net::PlayerId id = 0; id < net::kMaxPlayers; ++id) {
+            const auto d = _rules.TakeDenial(id);
+            if (!d.entity) continue;
+            net::ByteWriter w(7);
+            w.U8(static_cast<uint8_t>(d.entity >> 32));
+            w.U32(static_cast<uint32_t>(d.entity));
+            w.U8(d.seat);
+            w.U8(d.keeper);
+            _session->SendTo(id, server::kSeatDenied, w.Span(), net::Reliability::Reliable);
+        }
+    }
     // The host: a player who joined (or came back: a new joinSeq) gets the cars parked before he was here.
     for (const auto& [to, cars] : parkedTo) {
+        for (net::PlayerId id = 0; id < net::kMaxPlayers; ++id) {
+            net::ByteWriter replay(256);
+            if (id != to && _rules.Replay(id, replay))
+                _session->SendTo(to, server::kReplay, replay.Span(), net::Reliability::Reliable);
+        }
         const auto parts = parked::Split(cars);
         for (const auto& part : parts) {
             net::ByteWriter pw(64 + part.size() * 64);

@@ -226,6 +226,30 @@ class ImpactTiming(unittest.TestCase):
 
 
 class SeatAdapter(unittest.TestCase):
+    def test_authoritative_seat_denial(self):
+        from lupa.lua51 import LuaRuntime
+        lua = LuaRuntime()
+        source = (root / "src/game/player_sync.lua").read_text(encoding="utf8")
+        handler = source[source.index("function M.SeatDenied("):source.index("function M.Update(dt, cmds)")]
+        lua.execute("""
+        M = {}
+        function log() end
+        """ + handler + """
+        local p = {exits=0}
+        function p:GetOffVehicle() self.exits=self.exits+1 end
+        local verdict = {"SD", "0:77", "1", "2"}
+        M.SeatDenied(p, verdict)
+        M.my={key="0:88", seat=1}
+        M.SeatDenied(p, verdict)
+        M.my={key="0:77", seat=0}
+        M.SeatDenied(p, verdict)
+        assert(p.exits==0)
+        M.my.seat=1
+        M.SeatDenied(p, verdict)
+        assert(p.exits==1)
+        """)
+
+
     def test_actual_lua(self):
         from lupa.lua51 import LuaRuntime
         lua = LuaRuntime()

@@ -1,0 +1,122 @@
+// Game-free checks using the production wire encoders and server rules.
+#include "game/server_rules.h"
+#include "game/player_state.h"
+#include "game/car_damage.h"
+
+#include <cstdio>
+#include <limits>
+
+using namespace mc::game;
+using namespace mc::net;
+using namespace player_wire;
+
+#define CHECK(x) do { if (!(x)) { std::printf("FAIL line %d: %s\n", __LINE__, #x); return 1; } } while (false)
+
+int main() {
+    server::Rules rules;
+    constexpr auto R = Reliability::Reliable, U = Reliability::Unreliable;
+    const auto sample = [&](PlayerId from, uint32_t stamp, const PlayerState& s, double now = 1.0) {
+        ByteWriter w;
+        Write(w, s, stamp);
+        return rules.Allow(0x0100, from, kAllPlayers, w.Span(), U, now, true);
+    };
+    PlayerState car;
+    car.health = 100;
+    car.flags = kInVehicle;
+    car.model = "taxi";
+    car.vehId = 77;
+    car.keyOwner = 0;
+    CHECK(sample(2, 20, car));
+    CHECK(!sample(0, 30, car)); // authority also applies to the local host
+    CHECK(rules.State().Occupant(77, 0) == 2);
+    CHECK(rules.State().Find(0) == nullptr);
+    const auto denied = rules.TakeDenial(0);
+    CHECK(denied.entity == 77 && denied.keeper == 2 && denied.seat == 0);
+    CHECK(!rules.TakeDenial(0).entity);
+    car.seat = 1;
+    CHECK(sample(0, 31, car));
+    CHECK(!sample(1, 19, car));
+    CHECK(!sample(2, 21, car));
+    CHECK(rules.State().Occupant(77, 0) == 2);
+    car.seat = 9;
+    CHECK(sample(0, 32, car));
+    CHECK(!rules.TakeDenial(1).entity);
+    car.seat = 1;
+    CHECK(sample(1, 20, car));
+    car.seat = 8;
+    CHECK(!sample(1, 21, car));
+    CHECK(!rules.Allow(0x0100, 1, kAllPlayers, {}, U, 1, true));
+    CHECK(!rules.Allow(0x0100, 1, kHostPlayer, {}, R, 1, true));
+    CHECK(!sample(kMaxPlayers, 40, car));
+
+    ByteWriter model, bad, replay;
+    model.Str("man/tommy"); model.Str("suit");
+    bad.Str("x\nH"); bad.Str("suit");
+    CHECK(rules.Allow(0x0102, 1, kAllPlayers, model.Span(), R, 1, true));
+    CHECK(!rules.Allow(0x0102, 1, kAllPlayers, bad.Span(), R, 1, true));
+    CHECK(rules.Replay(1, replay));
+    ByteReader read(replay.Span());
+    CHECK(read.U8() == 1 && read.U16() == model.Size());
+    CHECK(read.Str(96) == "man/tommy" && read.Str(96) == "suit");
+    PlayerState old;
+    uint32_t stamp = 0;
+    CHECK(Read(read, old, stamp) && read.AtEnd());
+    CHECK(stamp == 20 && old.vehId == 77 && old.seat == 1);
+    CHECK(!rules.Allow(server::kReplay, 1, 2, replay.Span(), R, 1, true));
+    CHECK(rules.Allow(server::kReplay, 0, 2, replay.Span(), R, 1, true));
+
+    auto hit = [&](PlayerId from, PlayerId target, float amount, int npc, bool ff = true) {
+        ByteWriter w;
+        w.U8(1); w.F32(amount); w.U8(0); w.U8(0); w.U32(0);
+        w.F32(0); w.F32(0); w.F32(0); w.U8(static_cast<uint8_t>(npc)); w.U32(0);
+        return rules.Allow(0x0400, from, target, w.Span(), R, 1, ff);
+    };
+    CHECK(!hit(2, 0, 10, 0));
+    CHECK(!hit(2, 1, 10, 1));
+    CHECK(!hit(2, 1, 10, 0, false));
+    CHECK(!hit(2, 1, std::numeric_limits<float>::quiet_NaN(), 0));
+    CHECK(hit(0, 1, 10, 1, false));
+    CHECK(hit(2, 1, 20, 0));
+    CHECK(rules.State().Health(1) == 70);
+    CHECK(hit(2, 1, 100, 0));
+    CHECK(!hit(2, 1, 10, 0));
+    CHECK(rules.State().Health(1) == 0 && rules.State().Occupant(77, 1) == kNoPlayer);
+
+    PlayerState walk;
+    walk.health = 100;
+    walk.pos[0] = 500;
+    CHECK(!sample(1, 19, walk));
+    CHECK(!sample(1, 21, walk, 1.01));
+    CHECK(sample(1, 22, walk, 1.75)); // checkpoint snap
+    CHECK(!hit(2, 1, 10, 0));
+    rules.Drop(1);
+    CHECK(!rules.Replay(1, replay));
+    CHECK(sample(1, 0xffffffffu, walk));
+    CHECK(sample(1, 1, walk));
+    CHECK(!sample(1, 0xffffffffu, walk));
+
+    const auto request = car_damage::WriteRequest({car_damage::CarRef::kPlayer, 0, 77});
+    CHECK(rules.Allow(0x0252, 1, 2, request, R, 1, true));
+    CHECK(!rules.Allow(0x0252, 1, 0, request, R, 1, true));
+    CHECK(!rules.Allow(0x0252, 1, kAllPlayers, request, R, 1, true));
+    ByteWriter parked;
+    parked.U8(0); parked.U32(77); parked.Str("taxi");
+    for (int i = 0; i < 7; ++i) parked.F32(0);
+    parked.U8(0);
+    CHECK(!rules.Allow(0x0101, 0, kAllPlayers, parked.Span(), R, 1, true));
+    CHECK(sample(2, 22, walk, 2));
+    CHECK(rules.Allow(0x0101, 2, kAllPlayers, parked.Span(), R, 2, true));
+    rules.Drop(2);
+    CHECK(!rules.Allow(0x0101, 2, kAllPlayers, parked.Span(), R, 2, true));
+    CHECK(rules.Allow(0x0020, 0, kAllPlayers, {}, R, 1, true));
+    CHECK(rules.Allow(0x0021, 1, 0, {}, R, 1, true));
+    CHECK(!rules.Allow(0x0022, 1, kAllPlayers, {}, R, 1, true));
+    CHECK(rules.Allow(0x0200, 0, kAllPlayers, {}, R, 1, true));
+    CHECK(!rules.Allow(0x0200, 1, kAllPlayers, {}, R, 1, true));
+    CHECK(!rules.Allow(0x0212, 2, 1, {}, U, 1, true));
+    CHECK(!rules.Allow(0x0230, 1, kAllPlayers, {}, R, 1, true));
+    CHECK(rules.Allow(0x0230, 1, 0, {}, R, 1, true));
+    CHECK(!rules.Allow(0x0424, 1, 0, {}, U, 1, true));
+    std::puts("server rules passed");
+    return 0;
+}

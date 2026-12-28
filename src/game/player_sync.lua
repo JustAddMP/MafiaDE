@@ -5916,6 +5916,13 @@ function M.WorldState()
   M.events[#M.events + 1] = "WS " .. (p and "1 " or "0 ") .. tostring(game.game:GetLoadedSaveId() or "-")
 end
 
+-- A delayed decision cannot displace us from a different vehicle or seat.
+function M.SeatDenied(player, denied)
+  if not M.my or M.my.key ~= denied[2] or M.my.seat ~= tonumber(denied[3]) then return end
+  log("server reserved car " .. denied[2] .. " seat " .. denied[3] .. " for player " .. denied[4])
+  pcall(player.GetOffVehicle, player)
+end
+
 function M.Update(dt, cmds)
   M.now = M.now + dt
   M.events = {}
@@ -5943,6 +5950,7 @@ function M.Update(dt, cmds)
   end
   local enter, aimInput, active, host = false, false, false, false
   local hits = {}
+  local denied
   for line in string.gmatch(cmds, "[^\n]+") do
     local f = {}
     for w in string.gmatch(line, "%S+") do f[#f + 1] = w end
@@ -6023,6 +6031,8 @@ function M.Update(dt, cmds)
       M.localId = f[2] or M.localId
       active, host = true, f[3] == "1"
       M.friendlyFire = f[4] ~= "0"
+    elseif op == "SD" then
+      denied = f
     elseif op == "H" then
       hits[#hits + 1] = f
     elseif op == "M" then
@@ -6084,6 +6094,7 @@ function M.Update(dt, cmds)
     M.SpawnTick()
     local good, err = pcall(M.CarsUpdate, player)
     if not good then logErr("cars", err) end
+    if good and denied then M.SeatDenied(player, denied) end
     for _, pp in pairs(M.pup) do
       if pp.st == "alive" and M.cutscene then
         -- a cutscene plays here (or the host's holds us; mission_sync.lua): puppets must not stand in it. M.Drive
