@@ -122,9 +122,12 @@ Code: `src/game/player_sync.{h,cpp}` (C++: wire format, buffering, interpolation
 | 0x0105 | ServerReplay | host -> newcomer | R | u8 origin, u16 model byte length, PlayerModel (if present), PlayerState (if present, remainder) |
 | 0x0106 | SeatDenied | host -> claimant (including local) | R | u8 keyOwner, u32 vehId, u8 seat, u8 keeper |
 | 0x0107 | ServerCorrection | host -> claimant | R | u8 kind (1 position, 2 damage, 4 health assignment), u32 rejected sample stamp, u8 health, f32 accepted xyz, f32 rejected xyz |
-| 0x0108 | ServerCommand | dedicated host -> player | R | u8 op, then 1 str notice (256), 2 u8 HP, 3 respawn (no payload), or 4 str model (96) |
+| 0x0108 | ServerCommand | dedicated host -> player | R | u8 op, then 1 str notice (256), 2 u8 HP, 3 respawn (no payload), 4 str model (96), or 5 str weapon (32) |
 | 0x0109 | DedicatedHello | dedicated host -> player | R | u8 version (1) |
-| 0x010A-0x01FF | reserved (phase 3 events) | | | |
+| 0x010A | WorldProvider | server -> player | R | u8 provider ID (254 when vacant), u32 generation |
+| 0x010B | WorldPresence | guest -> server | R | u8 Free Ride ready flag |
+| 0x010C | ScriptCommand | guest -> server | R | str slash command (256 bytes) |
+| 0x010D-0x01FF | reserved (phase 3 events) | | | |
 
 PlayerState v5 carries a complete sample in each datagram. Positions and velocities use
 signed zigzag varints (vi), rounded to 1/256 m and 1/128 m/s respectively. Heading,
@@ -1537,3 +1540,28 @@ decision. Only the host may publish the mission, world, enemies, traffic, pedest
 The game still simulates movement, physics and the local damage response. The server does not independently
 prove line of sight, reconstruct collisions, validate later healing or prevent deliberate gaps in movement updates.
 Use trusted peers. The baseline and seat exit require live checks for engine behaviour and timing.
+
+
+## Dedicated authority in 0.19.0
+
+Slot zero runs the UDP host and publishes WorldEnv from a configured clock.
+No game client can publish time or weather. Each guest reports Free Ride
+readiness on a change and every two seconds. The first ready guest supplies
+ambient simulation until leaving, loading another world or missing eight
+seconds of reports. The server then chooses a remaining ready guest and
+increments the generation. Clients rebuild ambient entities on this change.
+The server checks the source of traffic, pedestrian and police messages,
+and routes guest requests to that source. Story remains on embedded hosts.
+
+The dedicated host accepts damage reports and validated hits. Healing
+requires a server assignment or a five-second server respawn. Script
+inventory is account-backed when a registry and database are configured.
+A trusted script can assign a supported weapon. After assignment the server
+rejects state with another drawn weapon. This does not independently
+simulate shots, collisions, line of sight or ammunition consumption.
+
+The optional account registry requires the exact registered name plus
+a successful session password challenge. Only one session may use a
+registered identity. A resume token remains bound to its original name.
+Script commands use the transport slot and join sequence. Local network
+discovery sends public metadata only, over UDP port 27962.

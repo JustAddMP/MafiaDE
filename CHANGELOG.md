@@ -3,6 +3,15 @@
 Mod versions of MafiaCoop (Mafia: Definitive Edition co-op). Everyone in a session needs the same version. Supported
 game: the Steam build 16502642 (exe CRC32 `BCE2C8EF`).
 
+## 0.19.0 (development)
+
+- Add seven dedicated guest slots, local network discovery and optional per-account login.
+- Route Free Ride traffic, pedestrians and police through an elected game client. Reassign
+  simulation when the provider leaves or stops reporting its world state.
+- Move time and weather to the dedicated server and enforce server-controlled healing.
+- Support managed weapon assignments and an F6 command prompt. SDK resources support
+  persistent profiles, inventory, permissions, economy and script world data.
+
 ## 0.18.0 (2026-12-28), pre-release, offline verification only
 
 - Start a private local server automatically unless an explicit session was requested or `auto_host=0`.

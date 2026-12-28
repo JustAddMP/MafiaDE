@@ -48,6 +48,7 @@ int main() {
     }
     auto& host = *sessions[0];
     server::Rules rules;
+    rules.Dedicated(true);
     rules.SetProvider(kNoPlayer);
     int rejected = 0;
     host.authorizeApp = [&](uint16_t msg, PlayerId from, PlayerId to, auto bytes, Reliability rel) {
@@ -90,7 +91,7 @@ int main() {
     int received = 0, bumps = 0;
     observer.On(worldenv::kMsgWorldEnv, [&](PlayerId from, ByteReader& r) {
         worldenv::Env e;
-        if (from == world_sync::Source() && worldenv::Read(r, e) && e.weather == "rain") ++received;
+        if (from == kHostPlayer && worldenv::Read(r, e) && e.weather == "rain") ++received;
     });
     provider.On(traffic::kMsgBump, [&](PlayerId from, ByteReader& r) {
         traffic::BumpInfo bump;
@@ -98,7 +99,7 @@ int main() {
     });
     ByteWriter env;
     worldenv::Write(env, {12, 1, "rain", 1000});
-    CHECK(provider.SendTo(2, worldenv::kMsgWorldEnv, env.Span(), Reliability::Reliable));
+    CHECK(host.SendTo(2, worldenv::kMsgWorldEnv, env.Span(), Reliability::Reliable));
     CHECK(world_sync::Send(observer, traffic::kMsgBump, traffic::PackBump({5, 1, 0, 0}), Reliability::Reliable));
     CHECK(until([&] { return received == 1 && bumps == 1; }));
     CHECK(select(kNoPlayer, 2));
@@ -106,8 +107,9 @@ int main() {
     CHECK(select(1, 3));
     CHECK(provider.SendTo(2, worldenv::kMsgWorldEnv, env.Span(), Reliability::Reliable));
     CHECK(sessions[1]->SendTo(2, worldenv::kMsgWorldEnv, env.Span(), Reliability::Reliable));
+    CHECK(host.SendTo(2, worldenv::kMsgWorldEnv, env.Span(), Reliability::Reliable));
     CHECK(sessions[1]->SendTo(2, 0x0201, env.Span(), Reliability::Reliable)); // dedicated has no story
-    CHECK(until([&] { return received == 2 && rejected == 2; }));
+    CHECK(until([&] { return received == 2 && rejected == 3; }));
     std::puts("PASS dedicated simulation provider handover, all player slots and guest reports");
     return 0;
 }

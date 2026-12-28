@@ -8,9 +8,16 @@ mission cars are not doubled. Since 0.17.0 the host's game runs the whole world 
 pedestrians and enemies (a friend's game shows copies of them and makes none of its own); a friend who goes more than
 400 m from the host is counted down and brought back beside him.
 
+## Development build 0.19.0
+
+The [dedicated server guide](standalone/README.md) covers seven UDP guests, LAN discovery,
+scripted accounts and inventory, F6 commands, shared time and weather, and the elected
+Free Ride simulation provider. Use clients built from the same source revision. These
+changes are under development and still require in-game testing.
+
 ## Pre-release 0.18.0
 
-[Native Free Ride server](standalone/README.md) supports three UDP guests and optional
+[Native Free Ride server](https://github.com/JustAddMP/MafiaDE/tree/v0.18.0/standalone) supports three UDP guests and optional
 JavaScript or TypeScript plugins. The server runs without a game installation.
 Story, mission AI and shared ambient simulation still require a game host.
 

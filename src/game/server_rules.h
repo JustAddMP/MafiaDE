@@ -32,7 +32,11 @@ public:
     bool Allow(uint16_t msg, net::PlayerId from, net::PlayerId target, std::span<const uint8_t> data,
                net::Reliability rel, double now, bool friendlyFire, bool privateSession = false);
     bool SetHealth(net::PlayerId id, int hp, double now);
+    // Dedicated sessions accept native damage reports. Healing requires a
+    // server command or the end of the server's downed interval.
+    void Dedicated(bool enabled) { dedicated_ = enabled; }
     void SetProvider(net::PlayerId id) { provider_ = id; }
+    std::string TakeWeaponCorrection(net::PlayerId id);
     bool Equip(net::PlayerId id, const std::string& weapon);
     void Drop(net::PlayerId id);
     bool Replay(net::PlayerId id, net::ByteWriter& out) const;
@@ -41,9 +45,11 @@ public:
     const net::authority::World& State() const { return world_; }
 
 private:
+    bool dedicated_ = false;
     net::PlayerId provider_ = net::kHostPlayer;
     struct Peer {
-        std::string equipped;
+        std::string equipped, drawn, reselect;
+        double nextEquip = 0, nextShot = 0;
         std::vector<uint8_t> model, state;
         uint32_t stamp = 0;
         double accepted = 0, nextDenial = 0;

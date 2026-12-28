@@ -1,6 +1,7 @@
 // Offline native client pair, run by verify.mjs.
 #include "net/dedicated.h"
 #include "game/player_state.h"
+#include "game/world_env.h"
 #include "game/server_rules.h"
 #include <chrono>
 #include <thread>
@@ -22,7 +23,11 @@ int main(int argc, char** argv) {
     Lobby lobby;
     lobby.Attach(a);
     bool dedicated = false, message = false, health = false, outfit = false, replay = false, denied = false;
-    bool leaked = false, weapon = false;
+    bool leaked = false, weapon = false, climate = false;
+    a.On(worldenv::kMsgWorldEnv, [&](PlayerId from, ByteReader& r) {
+        worldenv::Env e;
+        climate = from == 0 && worldenv::Read(r, e) && e.t == 17 && e.flow == 0 && e.weather == "_default_game_rainy";
+    });
     PlayerId provider = kNoPlayer;
     b.On(0x010A, [&](PlayerId from, ByteReader& r) {
         if (from == 0) provider = r.U8();
@@ -61,7 +66,7 @@ int main(int argc, char** argv) {
     ByteWriter request;
     request.Str("/check");
     CHECK(a.SendToHost(0x010C, request.Span(), Reliability::Reliable));
-    CHECK(until([&] { return dedicated && message && health && outfit && weapon && lobby.InGame(); }));
+    CHECK(until([&] { return dedicated && climate && message && health && outfit && weapon && lobby.InGame(); }));
     CHECK(lobby.GameMode() == 0 && a.LocalId() == 1);
     const uint8_t ready[] = {1};
     CHECK(a.SendToHost(0x010B, ready, Reliability::Reliable));

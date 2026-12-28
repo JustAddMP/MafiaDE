@@ -3,6 +3,7 @@
 #include "net/dedicated.h"
 #include "net/discovery.h"
 #include "game/server_rules.h"
+#include "game/world_env.h"
 #include "game/characters.h"
 #include <charconv>
 #include <chrono>
@@ -52,7 +53,7 @@ struct Guest {
     std::string name;
     int health = 100;
     bool ready = false;
-    double reported = 0, commandAt = 0;
+    double reported = 0, commandAt = 0, respawnAt = 0;
     std::string outfit, account;
 
     void Emit(PlayerId id, const char* event, const std::string& text = {}) const {
@@ -75,6 +76,29 @@ SessionConfig RoomConfig() {
 }
 
 struct Room {
+    double clockAt = Now(), nextClock = 0;
+    worldenv::Env clock{12, 1, "_default_game", 0, true};
+    bool LoadClock() {
+        const auto file = _wgetenv(L"JUSTADDMP_WORLD");
+        if (!file) return true;
+        std::ifstream input{std::filesystem::path(file)};
+        std::string extra;
+        if (!(input >> clock.t >> clock.flow >> clock.weather) || input >> extra) return false;
+        if (!std::isfinite(clock.t) || clock.t < 0 || clock.t >= 24 ||
+            !std::isfinite(clock.flow) || clock.flow < 0 || clock.flow > 20) return false;
+        return clock.weather == "_default_game" || clock.weather == "_default_game_rainy" ||
+               clock.weather == "_default_game_foggy" || clock.weather == "day_cycle_01";
+    }
+    void Clock(double now) {
+        if (now < nextClock || session.Players().size() < 2) return;
+        auto env = clock;
+        env.t = static_cast<float>(worldenv::Wrap24(env.t + (now-clockAt)*env.flow*worldenv::kDefaultRate));
+        env.sampleMs = session.SessionTimeMs();
+        ByteWriter w;
+        worldenv::Write(w, env);
+        session.Broadcast(worldenv::kMsgWorldEnv, w.Span(), Reliability::Reliable);
+        nextClock = now + worldenv::kSendPeriodS;
+    }
     PlayerId provider = kNoPlayer;
     uint32_t epoch = 1;
     void Announce(PlayerId id) {
@@ -126,6 +150,7 @@ struct Room {
     Session& session;
     explicit Room(bool lan, bool pvp) : host(RoomConfig(), lan), session(host.session) {
         rules.SetProvider(kNoPlayer);
+        rules.Dedicated(true);
         session.On(0x010B, [this](PlayerId id, ByteReader& r) {
             guests[id].ready = r.U8() != 0;
             guests[id].reported = Now();
@@ -159,6 +184,7 @@ struct Room {
                     session.SendTo(p.id, server::kReplay, w.Span(), Reliability::Reliable);
             }
             Announce(p.id);
+            nextClock = 0;
             guest.Emit(p.id, "playerConnect");
         };
         session.onPlayerDropped = session.onPlayerLeft = [this](const PlayerInfo& p, const std::string&) {
@@ -174,6 +200,7 @@ struct Room {
         const int hp = rules.State().Health(id);
         if (!g.generation || hp < 0 || hp == g.health) return;
         g.health = hp;
+        g.respawnAt = hp ? 0 : Now() + 5;
         g.Emit(id, hp ? "playerUpdate" : "playerDeath");
     }
     void Command(const std::string& line) {
@@ -222,8 +249,23 @@ struct Room {
     }
     void Flush() {
         Elect();
+        const auto now = Now();
+        Clock(now);
         for (PlayerId i=1; i<kMaxPlayers; ++i) {
             if (!guests[i].generation) continue;
+            if (guests[i].respawnAt && now >= guests[i].respawnAt && rules.SetHealth(i, 100, now)) {
+                Update(i);
+                rules.TakeCorrection(i);
+                const uint8_t respawn[] = {3};
+                session.SendTo(i, 0x0108, respawn, Reliability::Reliable);
+            }
+            const auto weapon = rules.TakeWeaponCorrection(i);
+            if (!weapon.empty()) {
+                ByteWriter w;
+                w.U8(5);
+                w.Str(weapon);
+                session.SendTo(i, 0x0108, w.Span(), Reliability::Reliable);
+            }
             const auto d = rules.TakeDenial(i);
             if (d.entity) {
                 ByteWriter w;
@@ -281,6 +323,10 @@ int main(int argc, char** argv) {
         else if (arg != "--port" || ++i == argc || !Number(argv[i], port) || port > 65535) return 2;
     }
     Room room(lan, pvp);
+    if (!room.LoadClock()) {
+        std::cerr << "Invalid JUSTADDMP_WORLD configuration" << std::endl;
+        return 2;
+    }
     if (!room.LoadAccounts()) {
         std::cerr << "Invalid or unreadable account registry" << std::endl;
         return 2;

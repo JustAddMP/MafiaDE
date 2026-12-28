@@ -76,7 +76,7 @@ double _lastReadingAt = -1e9;  // guest: our game's last reading (a gap: a new w
 uint32_t _sets = 0, _catchUps = 0;
 
 void OnWorldEnv(net::PlayerId from, net::ByteReader& r) {
-    if (!_session || world_sync::Provides(*_session) || from != world_sync::Source()) return;
+    if (!_session || _session->IsHost() || from != net::kHostPlayer) return;
     Env e;
     if (!Read(r, e)) {
         MC_LOG_WARN("world: bad WorldEnv dropped");
@@ -317,7 +317,7 @@ void WorldEnvSync::Detach() {
 void WorldEnvSync::Tick(float) {
     if (!_session) return;
     Shared& sh = S();
-    const bool active = world_sync::Active(*_session), host = world_sync::Provides(*_session);
+    const bool active = _session->IsActive(), host = _session->IsHost();
     const double now = Now();
     bool have = false;
     Env env;

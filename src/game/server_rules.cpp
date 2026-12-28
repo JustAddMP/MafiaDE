@@ -55,10 +55,18 @@ bool Rules::SetHealth(PlayerId id, int hp, double now) {
     return true;
 }
 
+std::string Rules::TakeWeaponCorrection(PlayerId id) {
+    if (id >= kMaxPlayers) return {};
+    std::string result;
+    result.swap(peers_[id].reselect);
+    return result;
+}
+
 bool Rules::Equip(PlayerId id, const std::string& weapon) {
     if (id >= kMaxPlayers || (weapon != "p_mast_a_v1" && weapon != "rev_alf_a_v1" &&
         weapon != "smg_trench_a_v1" && weapon != "sg_barker_a_v1")) return false;
     peers_[id].equipped = weapon;
+    peers_[id].reselect.clear();
     return true;
 }
 
@@ -82,8 +90,14 @@ bool Rules::Sample(PlayerId from, std::span<const uint8_t> data, double now, boo
     uint32_t stamp = 0;
     auto& p = peers_[from];
     if (!player_wire::Read(r, s, stamp) || !r.AtEnd() || s.mode > 3 || (s.flags & 128)) return false;
-    if (!p.equipped.empty() && !s.weapon.empty() && s.weapon != p.equipped) return false;
     if (!p.state.empty() && static_cast<int32_t>(stamp - p.stamp) <= 0) return false;
+    if (!p.equipped.empty() && !s.weapon.empty() && s.weapon != p.equipped) {
+        if (now >= p.nextEquip) {
+            p.reselect = p.equipped;
+            p.nextEquip = now + 0.5;
+        }
+        return false;
+    }
     const bool car = (s.flags & player_wire::kInVehicle) != 0;
     if (car && (s.keyOwner >= kMaxPlayers || !s.vehId || s.model.empty() || (s.seat > 3 && s.seat != 9)))
         return false;
@@ -97,6 +111,8 @@ bool Rules::Sample(PlayerId from, std::span<const uint8_t> data, double now, boo
         }
         return false;
     };
+    if (dedicated_ && s.health > 100) return correct(kAdminHealth);
+    if (dedicated_ && prior && s.health > prior->health) return correct(kAdminHealth);
     if (prior && now < p.adminUntil && s.health != prior->health) return correct(kAdminHealth);
     // Keep an in-flight PvP hit from being undone by a stale sample. Give the native damage script
     // time to run before correcting HP. A downed guest normally respawns after five seconds.
@@ -167,6 +183,8 @@ bool Rules::Sample(PlayerId from, std::span<const uint8_t> data, double now, boo
     p.correction = {};
     p.denied = {};
     p.state.assign(data.begin(), data.end());
+    p.drawn = s.weapon;
+    p.reselect.clear();
     p.stamp = stamp;
     p.accepted = now;
     p.travel = snap ? 12.0 : std::min(12.0, budget - spent);
@@ -204,7 +222,8 @@ bool Rules::Replay(PlayerId id, ByteWriter& out) const {
 bool Rules::Hit(PlayerId from, PlayerId target, ByteReader& r, bool friendlyFire, double now) {
     if (target >= kMaxPlayers || target == from || r.U8() != target) return false;
     const float amount = r.F32();
-    r.U8(); r.U8(); r.U32();  // damage kind, zone, weapon
+    const auto kind = r.U8();
+    r.U8(); r.U32();  // zone, weapon
     const float direction[] = {r.F32(), r.F32(), r.F32()};
     const auto npc = r.U8();
     r.U32();
@@ -219,6 +238,16 @@ bool Rules::Hit(PlayerId from, PlayerId target, ByteReader& r, bool friendlyFire
         double d2 = 0;
         for (int i = 0; i < 3; ++i) d2 += (a[i] - b[i]) * (a[i] - b[i]);
         if (d2 > 300 * 300) return false;
+        if (dedicated_) {
+            if (!world_.Find(from)->positioned || !world_.Find(target)->positioned) return false;
+            if (kind == 3 && d2 > 4 * 4) return false;  // melee
+            if (kind == 0) {
+                auto& shooter = peers_[from];
+                if (shooter.drawn.empty() || d2 > 150 * 150 || now < shooter.nextShot ||
+                    (!shooter.equipped.empty() && shooter.drawn != shooter.equipped)) return false;
+                shooter.nextShot = now + 0.035;
+            }
+        }
     }
     if (!world_.Damage(target, static_cast<int>(std::ceil(amount)))) return false;
     // An NPC replica may have already hit the player locally. Leave its reconciliation to the native script.
@@ -322,14 +351,16 @@ bool Rules::Allow(uint16_t msg, PlayerId from, PlayerId target, std::span<const 
     case 0x0223: case 0x0230: case 0x0233: case 0x0271:
     case 0x0284: case 0x0410: return provider_ < kMaxPlayers && from != provider_ && target == provider_ && reliable;
     case 0x010B: return !host && target == kHostPlayer && reliable && data.size() == 1 && data[0] <= 1;
-    case 0x010C: case 0x010D: return !host && target == kHostPlayer && reliable && data.size() <= 260;
-    case 0x010A: case 0x010E: return host && !all && reliable;
+    case 0x010C: return !host && target == kHostPlayer && reliable && data.size() <= 260;
+    case 0x010A: return host && !all && reliable;
     case 0x0104: case kReplay: case kSeatDenied: case kCorrection:
     case 0x0108: case 0x0109: return host && !all && reliable;
     // Mission, world, NPCs, traffic, doors, police, items and pedestrians originate on the host.
     case 0x0201: case 0x0202: case 0x0203: case 0x0206: case 0x0208:
         return host && provider_ == kHostPlayer;
     case 0x0200:
+        if (dedicated_) return host && reliable;
+        return from == provider_;
     case 0x0211: case 0x0212: case 0x0213: case 0x0214:
     case 0x0220: case 0x0221: case 0x0222: case 0x0228: case 0x0231: case 0x0232:
     case 0x0262: case 0x0270: case 0x0272: case 0x0280: case 0x0281: case 0x0282: case 0x0283:
