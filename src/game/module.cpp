@@ -7,6 +7,7 @@
 #include "core/trace.h"
 #include "dll/ui_input.h"
 #include "game/characters.h"
+#include "game/dedicated_client.h"
 #include "game/latency.h"
 #include "game/explosion_sync.h"
 #include "game/item_sync.h"
@@ -204,8 +205,9 @@ void DrawNotice(render::DrawList& d, float w, float h) {
     std::string text = ReconnectNotice();
     if (text.empty()) text = MissionSync::HudNotice();
     if (text.empty()) text = LeashSync::HudNotice();
-    if (text.empty()) return;
     const float s = h / 1080.0f, px = 26.0f * s;
+    if (text.empty()) text = DedicatedClient::Notice(w * 0.9f, px);
+    if (text.empty()) return;
     const float tw = render::DrawList::TextWidth(text, px);
     const float x = (w - tw) * 0.5f, y = h * 0.82f;
     d.Rect(x - px * 0.6f, y - px * 0.3f, tw + px * 1.2f, px * 1.6f, 0xB4000000);
@@ -226,6 +228,7 @@ public:
         // Lua bridge: hooks the script tick (GameMainThread); player sync runs on it. Failure only disables it.
         if (lua::Install(dllDir, logTag)) {
             PlayerSync::Install();
+            DedicatedClient::Install();
             WorldEnvSync::Install();  // after PlayerSync: its glue asks player_sync.lua whether we are in the world
             MissionSync::Install();
             NpcSync::Install();
@@ -252,6 +255,7 @@ public:
     void OnSessionStart(net::Session& session) override {
         _session = &session;
         latency::Attach(&session);  // lanes, send priorities, the LAT trace (game/latency.h)
+        DedicatedClient::Attach(session);
         PlayerSync::Attach(session);
         WorldEnvSync::Attach(session);
         JoinSync::Attach(session);
@@ -270,6 +274,7 @@ public:
         GuestWorldSync::Attach(session);
     }
     void OnSessionEnd() override {
+        DedicatedClient::Reset();
         PlayerSync::Detach();
         WorldEnvSync::Detach();
         JoinSync::Detach();
@@ -324,6 +329,7 @@ public:
                     _session ? _session->ReconnectReason().c_str() : "?",
                     _session ? _session->ReconnectLeftS() : 0.0);
         core::trace::Line("RCN", "ev=lost why=%s", _session ? _session->ReconnectReason().c_str() : "?");
+        DedicatedClient::Reset();
         MissionSync::OnConnectionLost();
     }
     void OnReconnected(bool sameSlot) override {
@@ -372,6 +378,9 @@ public:
         case 0x0104: return "ParkedCars";
         case 0x0105: return "ServerReplay";
         case 0x0106: return "SeatDenied";
+        case 0x0107: return "ServerCorrection";
+        case 0x0108: return "ServerCommand";
+        case 0x0109: return "DedicatedHello";
         case 0x0200: return "WorldEnv";
         case 0x0201: return "MissionState";
         case 0x0202: return "HostSave";
