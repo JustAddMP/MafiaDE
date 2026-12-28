@@ -103,8 +103,9 @@ struct Room {
         return env;
     }
     void Clock(double now) {
-        if (now >= nextSave) {
-            if (!store.Save(Current(now),simulation)) std::cerr << "Cannot checkpoint JUSTADDMP_STATE\n";
+        if (store.Finished() && !store.Join()) std::cerr << "Cannot flush JUSTADDMP_STATE\n";
+        if (now >= nextSave && !store.Busy()) {
+            if (!store.Save(Current(now),simulation,true)) std::cerr << "Cannot checkpoint JUSTADDMP_STATE\n";
             nextSave = now+30;
         }
         if (now < nextClock || session.Players().size() < 2) return;
@@ -125,6 +126,7 @@ struct Room {
     }
     ambient::Simulation simulation;
     double lastStep = 0, nextFrame = 0;
+    unsigned frame = 0;
     bool LoadRoutes() {
         const auto file = _wgetenv(L"JUSTADDMP_ROUTES");
         if (!file) return true;
@@ -169,21 +171,28 @@ struct Room {
         simulation.Snapshot(cars,people);
         std::vector<traffic::CarState> cs;
         std::vector<ped::PedState> ps;
-        for (auto& c : cars) cs.push_back(c.st);
-        for (auto& p : people) ps.push_back(p.st);
+        ++frame;
         auto ms = static_cast<uint32_t>(static_cast<uint64_t>(now*1000));
-        auto carPackets = traffic::PackStates(ms,cs);
-        auto pedPackets = ped::PackStates(ms,ps);
+
         for (PlayerId i=1; i<kMaxPlayers; ++i) {
             auto& g = guests[i];
             if (!g.ready || !g.generation) continue;
+            const bool full = !g.spawned || now-g.sampled>.75 || (frame+i)%4==0;
             if (!g.spawned) {
                 if (!cars.empty() && !session.SendTo(i,traffic::kMsgSpawn,traffic::PackSpawns(cars),Reliability::Reliable)) continue;
                 if (!people.empty() && !session.SendTo(i,ped::kMsgSpawn,ped::PackSpawns(people),Reliability::Reliable)) continue;
                 g.spawned = true;
             }
-            for (auto& packet : carPackets) session.SendTo(i,traffic::kMsgStates,packet,Reliability::Unreliable);
-            for (auto& packet : pedPackets) session.SendTo(i,ped::kMsgStates,packet,Reliability::Unreliable);
+            // Stagger background updates per guest. Preserve full cadence for
+            // nearby actors and send the first full frame after every spawn.
+            cs.clear();
+            ps.clear();
+            for (auto& c : cars) if (full || ambient::Distance(g.previous,c.st.pos)<120) cs.push_back(c.st);
+            for (auto& p : people) if (full || ambient::Distance(g.previous,p.st.pos)<75) ps.push_back(p.st);
+            for (auto& packet : traffic::PackStates(ms,cs))
+                session.SendTo(i,traffic::kMsgStates,packet,Reliability::Unreliable);
+            for (auto& packet : ped::PackStates(ms,ps))
+                session.SendTo(i,ped::kMsgStates,packet,Reliability::Unreliable);
         }
     }
     void Elect() {
@@ -445,7 +454,7 @@ int main(int argc, char** argv) {
         return 2;
     }
     room.clockAt = room.lastStep = Now();
-    room.nextSave = room.clockAt+30;
+    room.nextSave = room.clockAt;
     if (!room.host.Start(static_cast<uint16_t>(port), 0)) {
         std::cerr << "Cannot start UDP host: " << room.session.LastError() << std::endl;
         return 1;
@@ -473,6 +482,7 @@ int main(int argc, char** argv) {
     }
     if (timer) CloseHandle(timer);
     room.host.Stop();
+    if (!room.store.Join()) std::cerr << "Previous checkpoint failed, retrying on shutdown\n";
     if (!room.store.Save(room.Current(Now()),room.simulation)) {
         std::cerr << "Cannot checkpoint JUSTADDMP_STATE\n";
         return 1;

@@ -6,6 +6,7 @@
 #include <cstdlib>
 #include <filesystem>
 #include <fstream>
+#include <future>
 #include <iomanip>
 #include <limits>
 #include <locale>
@@ -23,6 +24,7 @@ class Store {
     Path path;
     HANDLE lock = INVALID_HANDLE_VALUE;
     std::string prefix;
+    std::future<bool> writing;
 
     // FNV-1a detects accidental changes. It is not an authentication mechanism.
     static uint64_t Hash(std::string_view bytes, uint64_t h = 14695981039346656037ull) {
@@ -87,6 +89,7 @@ public:
     Store(const Store&) = delete;
     Store& operator=(const Store&) = delete;
     ~Store() {
+        if (writing.valid()) writing.wait();
         if (lock != INVALID_HANDLE_VALUE) CloseHandle(lock);
     }
 
@@ -124,7 +127,19 @@ public:
     }
 
     // Pass the clock evaluated at this checkpoint, never its start-of-session sample.
-    bool Save(const Env& clock, const ambient::Simulation& sim) const {
+    // Frame thread serializes a bounded immutable snapshot. A single writer
+    // handles disk latency. Never queue stale frames behind a slow drive.
+    bool Busy() const { return writing.valid(); }
+    bool Finished() const {
+        return Busy() && writing.wait_for(std::chrono::seconds(0)) == std::future_status::ready;
+    }
+    bool Join() {
+        if (!Busy()) return true;
+        try { return writing.get(); }
+        catch (const std::exception&) { return false; }
+    }
+    bool Save(const Env& clock, const ambient::Simulation& sim, bool background=false) {
+        if (Busy()) return false;
         if (path.empty()) return lock == INVALID_HANDLE_VALUE;
         if (!(clock.t >= 0 && clock.t <= 24)) return false;
         std::ostringstream out;
@@ -135,7 +150,12 @@ public:
         sim.Save(out);
         if (!out) return false;
         const auto body = out.str();
-        return Replace(prefix + std::to_string(Hash(body)) + "\n" + body);
+        auto bytes = prefix + std::to_string(Hash(body)) + "\n" + body;
+        if (!background) return Replace(bytes);
+        try {
+            writing = std::async(std::launch::async,[this, data=std::move(bytes)] { return Replace(data); });
+            return true;
+        } catch (const std::exception&) { return false; }
     }
 };
 

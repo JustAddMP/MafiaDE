@@ -23,6 +23,7 @@ int Junction(const std::string& address) {
     lobby.Attach(driver);
     bool siren=false, stopped=false, escaped=false, passed=false, overlap=false, resumed=false;
     float nearest=1000;
+    unsigned nearby=0, distant=0;
     driver.On(traffic::kMsgStates,[&](PlayerId from, ByteReader& r) {
         std::vector<traffic::CarState> v;
         uint32_t t;
@@ -41,8 +42,13 @@ int Junction(const std::string& address) {
     driver.On(ped::kMsgStates,[&](PlayerId from, ByteReader& r) {
         std::vector<ped::PedState> v;
         uint32_t t;
-        if (!from && ped::ReadStates(r,t,v) && v.size()==1)
-            escaped |= v[0].pos.y < -18 && (v[0].flags & ped::kPanic);
+        if (from || !ped::ReadStates(r,t,v)) return;
+        for (auto& p : v) {
+            if (p.net==2) {
+                ++nearby;
+                escaped |= p.pos.y < -18 && (p.flags & ped::kPanic);
+            } else if (p.net==5) ++distant;
+        }
     });
     CHECK(driver.Join(address));
     using Clock=std::chrono::steady_clock;
@@ -79,6 +85,8 @@ int Junction(const std::string& address) {
     driver.Leave();
     std::printf("Junction: siren %d, stopped %d, gap %.2f, resumed %d, fled %d, passed %d, overlap %d\n",
                 siren,stopped,nearest,resumed,escaped,passed,overlap);
+    std::printf("Pedestrian updates: %u nearby, %u distant\n",nearby,distant);
+    CHECK(distant>0 && nearby>2*distant && nearby<6*distant);
     CHECK(siren && stopped && nearest>=4.32f && resumed && escaped && passed && !overlap);
     return 0;
 }

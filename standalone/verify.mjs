@@ -136,7 +136,8 @@ async function intersection() {
     'ped 2 - 0 -16 0 5 -16 0 12 -16 0 12 -80 0',
     'walk 5 -16 0 5 -50 0 -20 -50 0',
     'car 8 taxi -10 50 0 150 50 0 150 90 0',
-    'car 8 taxi 0 40 0 0 180 0 -50 180 0'
+    'car 8 taxi 0 40 0 0 180 0 -50 180 0',
+    'ped 1 - 400 400 0 600 400 0 600 600 0'
   ].join('\n'))
   const host = spawn(directory + '/MafiaServer.exe', ['--port','0'], {
     cwd, env, windowsHide:true, stdio:['pipe','pipe','inherit'], timeout:25000

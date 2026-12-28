@@ -35,16 +35,20 @@ To specify the starting hour, time flow and weather, set `JUSTADDMP_WORLD`
 to the path of a text file containing one line such as `17 0 _default_game_rainy`.
 The default is `12 1 _default_game`. The hour must be below 24, the flow
 between 0 and 20. Other supported presets are `_default_game_foggy` and
-`day_cycle_01`. The clock starts again from this configuration on restart.
+`day_cycle_01`. By default the clock resets on restart. To resume the time and
+actor positions, set [JUSTADDMP_STATE](persistence.md) to a unique checkpoint
+path. Each server writes its own file. Periodic saves run in the background
+every 30 seconds. Ctrl+C and a stop command both save before shutdown.
 
 ## Optional server traffic in 0.19.0
 
 Set `JUSTADDMP_ROUTES` to an absolute path before starting the native server.
 The server then advances its own cars, patrols and walkers at 60 Hz and
-sends snapshots at up to 20 Hz. A player leaving never transfers control.
+sends snapshots at up to 20 Hz. Cars beyond 120 m and pedestrians beyond
+75 m update every fourth frame for each player with a recent position. A player leaving never transfers control.
 Omit the variable to restore the client election described above.
 
-Each line specifies one closed loop. Supply the kind, speed in metres per
+Each actor line specifies one closed loop. Supply the kind, speed in metres per
 second, model token (a dash for pedestrians) and 3 to 128 XYZ triples.
 The final point connects back to the start. Adjacent points must be at
 least one horizontal metre apart. Use up to 16 actors with separate
@@ -57,10 +61,29 @@ vehicle models before use in a real room.
 
 Use police in place of car for a patrol. Cars support 0.1 to 30 m/s and
 walkers 0.1 to 6 m/s. Actors brake for nearby players and other actors.
-Patrols sound sirens and speed up near wanted players. Walkers may panic.
-Use smooth, nonintersecting routes. Turns are instantaneous and blocked
-lanes can stall. The server has no city collision map, pathfinding or
-retail AI. This mode replaces the elected game, so its other streamed
+A patrol within 90 m of a wanted player predicts their position, sounds
+its siren and chooses the shortest directed route to the closest reachable
+point at a junction. It searches the last target for up to six seconds.
+Walkers can flee along a connected path when threatened. The chase relies
+on the player's game reporting their wanted status.
+
+Add extra loops with the keyword road or walk followed directly by XYZ
+triples. These add lanes without spawning another actor. The entire file
+can have up to 2,048 segments. Here a patrol can take a side street at
+(8, 10, 0) and a walker can leave the original route at (5, -16, 0).
+
+    police 9 patrol 0 10 0 8 10 0 80 10 0 80 40 0
+    road 8 10 0 8 -45 0 -25 -45 0
+    ped 2 - 0 -16 0 5 -16 0 12 -16 0 12 -80 0
+    walk 5 -16 0 5 -50 0 -20 -50 0
+
+Use identical XYZ vertices to join lanes of the same type. A crossing by
+itself creates no turn. Cars predict crossing conflicts, give walkers and
+patrols priority and brake for sharp bends. Contacts stop route actors.
+The server uses circular footprints and has no city geometry or retail
+physics. Cars cannot steer around a blocked lane or push player vehicles.
+Use smooth curves with enough clearance for the 2.2 m vehicle radius.
+This mode replaces the elected game, so its other streamed
 events such as door and item updates are unavailable. Player vehicles
 still supply motion samples. Only synthetic routes have been tested.
 
@@ -111,4 +134,6 @@ server on a temporary loopback port and connects two simulated clients. It
 checks LAN discovery, account authentication, restricted commands, weather,
 private messages, health, weapon, outfit, late-join replay, provider handover
 and conflicting driver claims. It restarts the server and verifies SQLite
-world and inventory data. A third run checks independent actor motion after the first guest leaves. It exits without starting a game.
+world and inventory data. Further runs check independent movement after
+the first guest leaves, checkpoint recovery, pursuit, pedestrian escape,
+collision avoidance and per-client snapshot rates. No game is launched.

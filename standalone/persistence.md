@@ -19,14 +19,14 @@ settings. To use custom files, set their absolute paths before starting the
 server. With no routes file, only the game clock is restored. A server
 started through the script wrapper inherits the same variables.
 
-Type `stop` to shut down cleanly. Use the same state path and configuration
+Use Ctrl+C for a direct server or send stop through the script wrapper. Use the same state path and configuration
 on restart. Remove the environment setting with
 `Remove-Item Env:JUSTADDMP_STATE` to run without saving.
 
 ## What resumes
 
 The first start uses the configured game hour, weather and time flow. The
-server checkpoints every 30 seconds and on a clean shutdown. The clock
+server checkpoints at startup, every 30 seconds and on a clean shutdown. The clock
 resumes at its saved hour, with no advance during downtime. Route actors
 resume on the same edge with their distance along it, speed, heading and
 remaining collision stop time. The simulation also restores the fractional

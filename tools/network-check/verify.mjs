@@ -11,7 +11,7 @@ import { join } from 'node:path'
 const peer = fileURLToPath(new URL('out/NetworkCheck.exe', import.meta.url))
 const server = fileURLToPath(new URL('../../out/dedicated/MafiaServer.exe', import.meta.url))
 const env = { ...process.env }
-for (const setting of ['JUSTADDMP_CHECK_TOKEN', 'JUSTADDMP_ACCOUNTS', 'JUSTADDMP_WORLD']) delete env[setting]
+for (const setting of ['JUSTADDMP_CHECK_TOKEN', 'JUSTADDMP_ACCOUNTS', 'JUSTADDMP_WORLD', 'JUSTADDMP_STATE', 'JUSTADDMP_ROUTES']) delete env[setting]
 const address = '127.0.0.1'
 
 for (const args of [[address, '0', 'one', '2'], [address, '1', 'one', '8'], ['localhost', '0', 'one', '2']]) {
