@@ -3,7 +3,10 @@
 local M = MafiaCoop
 local p = game.game:GetActivePlayer()
 local pp
-for _, x in pairs(M.pup) do pp = x end
+-- A dedicated server has a slot but no character in the world.
+for _, x in pairs(M.pup) do
+  if x.tx or (x.so and IsObjectValid(x.so)) then pp = x; break end
+end
 if not pp then return "no puppet record" end
 local tgt
 if pp.so and IsObjectValid(pp.so) then tgt = pp.so:GetPos() elseif pp.tx then tgt = { x = pp.tx, y = pp.ty, z = pp.tz } end
