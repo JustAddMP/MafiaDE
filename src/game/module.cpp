@@ -215,6 +215,7 @@ void DrawNotice(render::DrawList& d, float w, float h) {
 
 class MafiaModule final : public GameModule {
 public:
+    bool AutoHost() const override { return true; }
     void Init(const std::wstring& dllDir, const std::string& logTag) override {
         // The menu hooks first: the game loads its main menu movie (main_menu_main.gfx) about 2.6-3.0 s after the dll
         // starts, and each hook enabled here takes ~0.3 s (MinHook stops the game's threads for it). Installed after
@@ -367,6 +368,10 @@ public:
         case 0x0100: return "PlayerState";
         case 0x0101: return "CarParked";
         case 0x0102: return "PlayerModel";
+        case 0x0103: return "PeerPaused";
+        case 0x0104: return "ParkedCars";
+        case 0x0105: return "ServerReplay";
+        case 0x0106: return "SeatDenied";
         case 0x0200: return "WorldEnv";
         case 0x0201: return "MissionState";
         case 0x0202: return "HostSave";
@@ -384,6 +389,7 @@ public:
         case 0x0220: return "TrafficSpawn";
         case 0x0221: return "TrafficDespawn";
         case 0x0222: return "TrafficStates";
+        case 0x0228: return "TrafficNear";
         case 0x0223: return "TrafficBump";
         case 0x0230: return "DoorEvent";
         case 0x0231: return "DoorApply";
