@@ -146,7 +146,9 @@ async function scenario(mode) {
     'walk 5 -16 0 5 -50 0 -20 -50 0',
     'car 8 taxi -10 50 0 150 50 0 150 90 0',
     'car 8 taxi 0 40 0 0 180 0 -50 180 0',
-    'ped 1 - 400 400 0 600 400 0 600 600 0'
+    'ped 1 - 400 400 0 600 400 0 600 600 0',
+    'backup 6 backup_car 28 -20 0 34 -20 0 95 -20 0 95 -60 0',
+    'roadblock 34 -20 0'
   ].join('\n'))
   const host = spawn(directory + '/MafiaServer.exe', ['--port','0'], {
     cwd, env, windowsHide:true, stdio:['pipe','pipe','inherit'], timeout:25000

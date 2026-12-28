@@ -7,6 +7,7 @@
 #include <iomanip>
 #include "routes.h"
 #include "world_state.h"
+#include "game/police_model.h"
 #include <sstream>
 
 namespace ambient {
@@ -16,6 +17,7 @@ struct Body {
     float radius;
     bool wanted = false;
     Point velocity{};
+    uint8_t id=0;
 };
 
 // Motion follows surveyed roads. Agents decide from the same pre-step
@@ -26,7 +28,8 @@ class Simulation {
         float cruise = 0, speed = 0, distance = 0;
         size_t edge = 0;
         bool police = false, retired = false, disabled = false;
-        uint8_t gait = 0;
+        uint8_t gait = 0, suspect = 0;
+        bool backup=false, blocking=false;
         Point pos{}, dir{}, target{};
         float memory = 0, stopped = 0, yaw = 0;
         float power = 0, brake = 0;
@@ -42,6 +45,44 @@ class Simulation {
     std::vector<Actor> actors;
     double pending = 0;
     static constexpr double step = 1.0/60;
+
+    // Give each suspect one available pursuit unit before assigning backup.
+    // Backup patrols use designated road vertices, never teleport or create
+    // obstacles in the game. Keep the target only while reports are fresh.
+    void Dispatch(const std::vector<Body>& players) {
+        std::array<bool,mc::net::kMaxPlayers> covered{};
+        for (auto& a:actors) a.suspect=0;
+        for (int pass=0;pass<2;++pass) {
+            for (auto& p:players) {
+                if (!p.id || p.id>=covered.size() || !p.wanted || (pass && !covered[p.id])) continue;
+                Point objective=Along(p.pos,p.velocity,.65f);
+                if (pass) {
+                    float closest=55.f;
+                    bool found=false;
+                    for (auto& point:blocks) {
+                        float d=Distance(point,Along(p.pos,p.velocity,2.f));
+                        if (d>=closest || Distance(point,p.pos)<6) continue;
+                        closest=d;
+                        objective=point;
+                        found=true;
+                    }
+                    if (!found) continue;
+                }
+                float best=90;
+                Actor* unit=nullptr;
+                for (auto& a:actors) {
+                    if (!a.police || a.retired || a.disabled || a.suspect || a.backup!=bool(pass)) continue;
+                    float distance=Distance(p.pos,a.pos);
+                    if (distance<best) { best=distance; unit=&a; }
+                }
+                if (!unit) continue;
+                covered[p.id]=true;
+                unit->suspect=p.id;
+                unit->memory=6;
+                unit->target=objective;
+            }
+        }
+    }
 
     float Plan(Actor& a, const std::vector<Body>& players) {
         float gap = 100, nearest = a.police ? 90.f : 15.f;
@@ -70,7 +111,7 @@ class Simulation {
         };
         for (auto& b : players) {
             sense(b.pos,b.radius,b.velocity,true);
-            if ((a.police || a.Walker()) && b.wanted) react(b.pos,b.velocity);
+            if (a.Walker() && b.wanted) react(b.pos,b.velocity);
             if (a.Walker() && b.radius>1 && Dot(b.velocity,b.velocity)>36 && Distance(a.pos,b.pos)<8)
                 react(b.pos,b.velocity);
         }
@@ -80,6 +121,19 @@ class Simulation {
             sense(b.pos,b.Radius(),b.Velocity(),yield);
             if (a.Walker() && !b.Walker() && b.speed>6 && Distance(a.pos,b.pos)<8)
                 react(b.pos,b.Velocity());
+        }
+        if (a.backup && !a.suspect) a.memory=0;
+        a.blocking=false;
+        if (a.backup && a.suspect) {
+            auto delta=Offset(a.target,a.pos);
+            float along=Dot(delta,a.dir);
+            if (Distance(a.target,a.pos)<.5f) {
+                gap=0;
+                a.blocking=true;
+            } else if (along>0 && along<=routes.edges[a.edge].length-a.distance+.01f &&
+                       Distance(a.target,Along(a.pos,a.dir,along))<.1f) {
+                gap=std::min(gap,along);
+            }
         }
         float target = a.cruise;
         if (a.memory>0) target = std::min(a.Walker()?6.f:30.f,target*1.8f);
@@ -99,6 +153,7 @@ class Simulation {
         return speed;
     }
     void Tick(const std::vector<Body>& players) {
+        Dispatch(players);
         std::array<float,traffic::kMaxSpawnsPerMessage> speeds{};
         for (size_t i=0;i<actors.size();++i) if (!actors[i].retired && !actors[i].disabled) speeds[i]=Plan(actors[i],players);
         for (size_t i=0;i<actors.size();++i) {
@@ -136,6 +191,17 @@ class Simulation {
     }
 public:
     WorldState world;
+    std::vector<Point> blocks;
+    police::Chase Chase(uint8_t id,Point pos) const {
+        police::Chase c;
+        for (auto& a:actors) if (a.suspect==id && !a.retired && !a.disabled) {
+            float d=Distance(a.pos,pos);
+            if (!c.cops || d<c.nearest) c.nearest=d;
+            ++c.cops;
+        }
+        c.active=c.cops>0;
+        return c;
+    }
     std::map<std::string,Point> objects;
     bool Nearby(uint16_t id, Point pos, float range, bool walker=false) const {
         if (!id || id>actors.size()) return false;
@@ -161,6 +227,7 @@ public:
     bool Load(std::istream& file) {
         Routes graph;
         std::map<std::string,Point> props;
+        std::vector<Point> sites;
         std::vector<Actor> parsed;
         std::string line;
         while (std::getline(file,line)) {
@@ -168,6 +235,13 @@ public:
             std::istringstream in(line.substr(0,line.find('#')));
             std::string kind;
             if (!(in>>kind)) continue;
+            if (kind=="roadblock") {
+                Point pos;
+                std::string extra;
+                if (sites.size()>=32 || !(in>>pos.x>>pos.y>>pos.z) || in>>extra || !(Distance({},pos)<50000)) return false;
+                sites.push_back(pos);
+                continue;
+            }
             if (kind=="object") {
                 Point pos;
                 std::string name,extra;
@@ -183,7 +257,8 @@ public:
                 a.cruise = 1;
             } else if (parsed.size()>=traffic::kMaxSpawnsPerMessage || !(in>>a.cruise>>a.model)) return false;
             std::vector<Point> path;
-            a.police = kind=="police";
+            a.backup = kind=="backup";
+            a.police = kind=="police" || a.backup;
             if (!lane && !a.police && kind!="car" && kind!="ped") return false;
             if (a.Walker()!=(kind=="ped" || kind=="walk") || a.model.size()>32 ||
                 a.model.find_first_not_of("abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789_-")!=std::string::npos ||
@@ -209,6 +284,13 @@ public:
         }
         if (parsed.empty() || !file.eof() || file.bad()) return false;
         world = {};
+        for (auto& site:sites) {
+            bool found=false;
+            for (size_t i=0;i<graph.edges.size();++i)
+                if (!graph.edges[i].walker && Distance(site,graph.At(i,0))<.01f) found=true;
+            if (!found) return false;
+        }
+        blocks=std::move(sites);
         objects=std::move(props);
         routes = std::move(graph);
         actors = std::move(parsed);
@@ -298,6 +380,7 @@ public:
                 c.st.rot[2] = -std::sin(yaw/2);
                 c.st.rot[3] = std::cos(yaw/2);
                 c.st.flags = traffic::kControls;
+                if (a.blocking) c.st.flags |= traffic::kHandbrake;
                 if (a.disabled) c.st.flags |= traffic::kNoDriver;
                 c.st.power = a.power;
                 c.st.brake = a.brake;

@@ -59,6 +59,9 @@ struct Guest {
     ambient::Point previous{}, velocity{};
     double sampled = 0, lastWanted = 0;
     uint16_t wantedSeq = 0;
+    bool pursued=false, hunt=false;
+    uint8_t level=0;
+    double nextChase=0;
     bool ready = false, spawned = false, wanted = false;
     double reported = 0, commandAt = 0, respawnAt = 0;
     std::string outfit, account;
@@ -145,7 +148,9 @@ struct Room {
             if (g.lastWanted && now-g.lastWanted<10 && static_cast<int16_t>(seq-g.wantedSeq)<=0) return;
             g.wantedSeq = seq;
             g.lastWanted = now;
-            g.wanted = state.Wanted();
+            g.wanted = state.Wanted() && !(state.flags & (police::kDecaying | police::kOffencesOff));
+            g.hunt=state.Hunt();
+            g.level=state.level;
         });
         return true;
     }
@@ -164,7 +169,7 @@ struct Room {
             auto pos = p->position;
             if (now-g.sampled>.75 || (p->entity && p->seat!=0)) continue;
             players.push_back({{pos[0],pos[1],pos[2]},p->entity ? 2.2f : .4f,
-                               g.wanted && now-g.lastWanted<10,g.velocity});
+                               g.wanted && now-g.lastWanted<3,g.velocity,i});
         }
         simulation.Advance(now-lastStep,players);
         lastStep = now;
@@ -180,6 +185,17 @@ struct Room {
         for (PlayerId i=1; i<kMaxPlayers; ++i) {
             auto& g = guests[i];
             if (!g.ready || !g.generation) continue;
+            auto chase=simulation.Chase(i,g.previous);
+            if (g.pursued!=chase.active || (chase.active && now>=g.nextChase)) {
+                chase.hunt=chase.active && g.hunt;
+                chase.level=chase.active?g.level:0;
+                ByteWriter report;
+                police::WriteChase(report,chase);
+                if (session.SendTo(i,police::kMsgChase,report.Span(),Reliability::Reliable)) {
+                    g.pursued=chase.active;
+                    g.nextChase=now+police::kChaseInterval;
+                }
+            }
             const bool full = !g.spawned || now-g.sampled>.75 || (frame+i)%4==0;
             if (!g.spawned) {
                 if (!cars.empty() && !session.SendTo(i,traffic::kMsgSpawn,traffic::PackSpawns(cars),Reliability::Reliable)) continue;

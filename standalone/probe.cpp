@@ -26,12 +26,21 @@ int Junction(const std::string& address) {
     Lobby lobby;
     lobby.Attach(driver);
     bool siren=false, stopped=false, escaped=false, passed=false, overlap=false, resumed=false;
+    bool assigned=false, held=false, released=false;
+    driver.On(police::kMsgChase,[&](PlayerId from,ByteReader& r) {
+        police::Chase c;
+        if (!from && police::ReadChase(r,c)) {
+            assigned |= c.active && c.cops==2 && c.level==2;
+            released |= assigned && !c.active;
+        }
+    });
     float nearest=1000;
     unsigned nearby=0, distant=0;
     driver.On(traffic::kMsgStates,[&](PlayerId from, ByteReader& r) {
         std::vector<traffic::CarState> v;
         uint32_t t;
-        if (from || !traffic::ReadStates(r,t,v) || v.size()!=3) return;
+        if (from || !traffic::ReadStates(r,t,v) || v.size()!=4) return;
+        held |= (v[3].flags&traffic::kHandbrake) && std::abs(v[3].pos.x-34)<.6f;
         auto& patrol=v[0];
         siren |= (patrol.flags & traffic::kSiren)!=0;
         if (patrol.pos.y<0 && std::abs(patrol.pos.x-8)<.1f) {
@@ -58,7 +67,7 @@ int Junction(const std::string& address) {
     using Clock=std::chrono::steady_clock;
     auto start=Clock::now(), next=start;
     uint16_t seq=0;
-    while (Clock::now()-start<std::chrono::seconds(13) && !(passed && escaped && resumed)) {
+    while (Clock::now()-start<std::chrono::seconds(13) && !(passed && escaped && resumed && released)) {
         driver.Poll();
         if (lobby.InGame() && Clock::now()>=next) {
             next=Clock::now()+std::chrono::milliseconds(50);
@@ -79,6 +88,7 @@ int Junction(const std::string& address) {
             police::WantedState wanted;
             wanted.flags=police::kInWorld | police::kWanted | police::kHunt;
             wanted.level=2;
+            if (held && resumed) wanted.flags=police::kInWorld;
             ByteWriter report;
             police::WriteState(report,wanted,seq);
             CHECK(driver.Broadcast(police::kMsgState,report.Span(),Reliability::Unreliable));
@@ -91,6 +101,7 @@ int Junction(const std::string& address) {
                 siren,stopped,nearest,resumed,escaped,passed,overlap);
     std::printf("Pedestrian updates: %u nearby, %u distant\n",nearby,distant);
     CHECK(distant>0 && nearby>2*distant && nearby<6*distant);
+    CHECK(assigned && held && released);
     CHECK(siren && stopped && nearest>=4.32f && resumed && escaped && passed && !overlap);
     return 0;
 }
