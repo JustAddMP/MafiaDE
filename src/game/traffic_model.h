@@ -31,6 +31,7 @@ constexpr uint16_t kMsgSpawn = 0x0220;    // host -> one guest, reliable: cars h
 constexpr uint16_t kMsgDespawn = 0x0221;  // host -> one guest, reliable: cars he no longer gets
 constexpr uint16_t kMsgNearStates = 0x0228;  // same body, near cars before bulk traffic
 constexpr uint16_t kMsgStates = 0x0222;   // host -> one guest, unreliable: packed car states
+constexpr uint16_t kMsgTaken = 0x0229;    // route vehicle -> accepted driver key (u16 net, u8 owner, u32 guid)
 constexpr uint16_t kMsgBump = 0x0223;     // a guest -> host, reliable: his copy of a host car was knocked off (logged)
 // Retired with the region authority (docs/host-authority.md): TrafficSpawn2 / Despawn2 / States2 / Bump2, a guest's
 // own traffic with its id in front, guest -> guest through core's relay. Neither sent nor read; the ids stay reserved

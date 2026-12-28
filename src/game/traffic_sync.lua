@@ -565,7 +565,7 @@ function T.CopyTick(c, p)
       log("copy of " .. label(c) .. " is car " .. tostring(key) .. " of player_sync now (a player took it): "
         .. "handed over" .. ((pc and pc.fromTraffic == c.key) and ", with its obtain id (player_sync despawns it when "
         .. "it is done with it)" or ""))
-      T.ev[#T.ev + 1] = "TH " .. c.key
+      T.ev[#T.ev + 1] = "TH " .. c.key .. " " .. tostring(key)
       T.copies[c.key] = nil
       return
     end

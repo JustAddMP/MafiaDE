@@ -67,6 +67,8 @@ struct Shared {
     std::string inCmds;  // network -> Lua ("B ..." bump lines)
     // a guest: the copies of the host's cars
     ReceiverTraffic recv;
+    struct Transfer { uint16_t net; uint8_t owner; uint32_t guid; };
+    std::vector<Transfer> transfers;
     std::vector<GuestBump> outBumps;
     std::map<uint32_t, CopyReport> reports;
     std::string status;
@@ -474,6 +476,11 @@ void MainTick(lua_State* L, float dt) {
                 }
             } else if (shows && line.rfind("TH ", 0) == 0) {  // player sync took our copy (a jacked car)
                 const auto id = static_cast<uint32_t>(std::strtoul(line.c_str() + 3, nullptr, 10));
+                unsigned owner=0, guid=0;
+                if (world_sync::source.load()==world_sync::kHeadless && id && id<=65535 &&
+                    std::sscanf(line.c_str()+3,"%*u %u:%u",&owner,&guid)==2 &&
+                    owner<net::kMaxPlayers && guid && sh.transfers.size()<32)
+                    sh.transfers.push_back({static_cast<uint16_t>(id),static_cast<uint8_t>(owner),guid});
                 sh.recv.Release(id);
                 sh.reports.erase(id);
                 vis::Event(vis::Kind::Traffic, id, "taken", "rx", world_sync::Source());
@@ -669,6 +676,7 @@ void TrafficSync::Detach() {
     sh.carsFresh = false;
     sh.views.clear();
     sh.outBumps.clear();
+    sh.transfers.clear();
     sh.status.clear();
     _authStatus.clear();
 }
@@ -684,6 +692,7 @@ void TrafficSync::Tick(float dt) {
     if (!_session) return;
     Shared& sh = S();
     std::vector<GuestBump> bumps;
+    std::vector<Shared::Transfer> transfers;
     const bool isHost = world_sync::Provides(*_session);
     {
         std::lock_guard lock(sh.mu);
@@ -691,6 +700,7 @@ void TrafficSync::Tick(float dt) {
         sh.isHost = isHost;
         sh.me = _session->LocalId();
         bumps.swap(sh.outBumps);
+        transfers.swap(sh.transfers);
     }
     // the authority exists on the host's game only: a guest's game scans and sends no traffic of its own
     if (RunsAuthority(isHost) && !_auth) {
@@ -703,6 +713,13 @@ void TrafficSync::Tick(float dt) {
     }
     if (!world_sync::Active(*_session)) return;
     if (!isHost) {
+        if (world_sync::source.load()==world_sync::kHeadless) for (auto& transfer:transfers) {
+            net::ByteWriter w;
+            w.U16(transfer.net);
+            w.U8(transfer.owner);
+            w.U32(transfer.guid);
+            world_sync::Send(*_session,kMsgTaken,w.Span(),net::Reliability::Reliable);
+        }
         // a guest: his copies' knocks go to the host (who owns every car)
         for (const auto& b : bumps) {
             const BumpInfo bi{static_cast<uint16_t>(b.key), b.error, b.copySpeed, b.targetSpeed};

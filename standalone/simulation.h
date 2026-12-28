@@ -6,6 +6,7 @@
 #include <istream>
 #include <iomanip>
 #include "routes.h"
+#include "world_state.h"
 #include <sstream>
 
 namespace ambient {
@@ -24,7 +25,7 @@ class Simulation {
         std::string model;
         float cruise = 0, speed = 0, distance = 0;
         size_t edge = 0;
-        bool police = false;
+        bool police = false, retired = false, disabled = false;
         uint8_t gait = 0;
         Point pos{}, dir{}, target{};
         float memory = 0, stopped = 0, yaw = 0;
@@ -74,7 +75,7 @@ class Simulation {
                 react(b.pos,b.velocity);
         }
         auto priority = [](const Actor& b) { return b.Walker()?2:(b.police?1:0); };
-        for (auto& b : actors) if (&a!=&b) {
+        for (auto& b : actors) if (!b.retired && &a!=&b) {
             bool yield = priority(a)<priority(b) || (priority(a)==priority(b) && &a>&b);
             sense(b.pos,b.Radius(),b.Velocity(),yield);
             if (a.Walker() && !b.Walker() && b.speed>6 && Distance(a.pos,b.pos)<8)
@@ -99,9 +100,10 @@ class Simulation {
     }
     void Tick(const std::vector<Body>& players) {
         std::array<float,traffic::kMaxSpawnsPerMessage> speeds{};
-        for (size_t i=0;i<actors.size();++i) speeds[i]=Plan(actors[i],players);
+        for (size_t i=0;i<actors.size();++i) if (!actors[i].retired && !actors[i].disabled) speeds[i]=Plan(actors[i],players);
         for (size_t i=0;i<actors.size();++i) {
             auto& a = actors[i];
+            if (a.retired || a.disabled) continue;
             auto edge = a.edge;
             float distance = a.distance+speeds[i]/60;
             if (distance>=routes.edges[edge].length) {
@@ -115,7 +117,7 @@ class Simulation {
             };
             bool contact = false;
             for (auto& b : players) contact |= blocked(b.pos,b.radius);
-            for (auto& b : actors) if (&a!=&b) contact |= blocked(b.pos,b.Radius());
+            for (auto& b : actors) if (!b.retired && &a!=&b) contact |= blocked(b.pos,b.Radius());
             if (contact) {
                 a.stopped = .4f;
                 a.speed = a.power = 0;
@@ -133,6 +135,28 @@ class Simulation {
         }
     }
 public:
+    WorldState world;
+    bool Nearby(uint16_t id, Point pos, float range, bool walker=false) const {
+        if (!id || id>actors.size()) return false;
+        auto& a=actors[id-1];
+        return !a.retired && a.Walker()==walker && Distance(a.pos,pos)<=range;
+    }
+    Point Position(uint16_t id) const { return actors.at(id-1).pos; }
+    bool Take(uint16_t id, const std::string& model) {
+        if (!id || id>actors.size()) return false;
+        auto& a=actors[id-1];
+        if (a.retired || a.disabled || a.model!=model) return false;
+        a.retired=true;
+        world.damage.erase(id);
+        world.removed.insert(id);
+        return true;
+    }
+    void Disable(uint16_t id) {
+        auto& a=actors.at(id-1);
+        a.disabled=true;
+        a.speed=a.memory=a.power=0;
+        a.brake=1;
+    }
     bool Load(std::istream& file) {
         Routes graph;
         std::vector<Actor> parsed;
@@ -174,6 +198,7 @@ public:
             parsed.push_back(std::move(a));
         }
         if (parsed.empty() || !file.eof() || file.bad()) return false;
+        world = {};
         routes = std::move(graph);
         actors = std::move(parsed);
         pending = 0;
@@ -184,6 +209,7 @@ public:
         out << actors.size() << ' ' << pending << '\n';
         for (auto& a : actors)
             out << a.edge << ' ' << a.distance << ' ' << a.speed << ' ' << a.yaw << ' ' << a.stopped << '\n';
+        world.Save(out);
     }
     bool Restore(std::istream& in) {
         size_t count;
@@ -200,11 +226,26 @@ public:
             a.memory = 0;
             a.target = {};
             a.gait = a.Walker()?ped::GaitOf(a.speed,0):0;
-            for (auto& b : restored) {
-                if (&a==&b) break;
-                if (Distance(a.pos,b.pos)<a.Radius()+b.Radius()) return false;
+        }
+        WorldState changes;
+        if (!changes.Read(in,restored.size())) return false;
+        for (auto id : changes.removed) restored[id-1].retired=true;
+        for (auto& [id,d] : changes.damage) {
+            auto& a=restored[id-1];
+            if (a.Walker() || a.retired) return false;
+            if (d.flags & car_damage::kExploded) {
+                a.disabled=true;
+                a.speed=0;
+                a.brake=1;
             }
         }
+        for (auto& a : restored) if (!a.retired) {
+            for (auto& b : restored) {
+                if (&a==&b) break;
+                if (!b.retired && Distance(a.pos,b.pos)<a.Radius()+b.Radius()) return false;
+            }
+        }
+        world=std::move(changes);
         actors = std::move(restored);
         pending = remainder;
         return true;
@@ -222,6 +263,7 @@ public:
         uint16_t id = 0;
         for (auto& a : actors) {
             ++id;
+            if (a.retired) continue;
             Point vel{a.dir.x*a.speed,a.dir.y*a.speed,a.dir.z*a.speed};
             float yaw = a.yaw;
             if (a.Walker()) {
@@ -244,6 +286,7 @@ public:
                 c.st.rot[2] = -std::sin(yaw/2);
                 c.st.rot[3] = std::cos(yaw/2);
                 c.st.flags = traffic::kControls;
+                if (a.disabled) c.st.flags |= traffic::kNoDriver;
                 c.st.power = a.power;
                 c.st.brake = a.brake;
                 if (a.memory>0 && a.police) c.st.flags |= traffic::kSiren;

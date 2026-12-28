@@ -8,6 +8,7 @@
 #include "game/world_provider.h"
 #include "game/police_model.h"
 #include "persistence.h"
+#include "interactions.h"
 #include <charconv>
 #include <chrono>
 #include <iomanip>
@@ -134,6 +135,7 @@ struct Room {
         if (!simulation.Load(input)) return false;
         rules.SetProvider(provider = kHostPlayer);
         lastStep = Now();
+        interactions.Attach();
         session.On(police::kMsgState, [this](PlayerId id, ByteReader& r) {
             police::WantedState state;
             uint16_t seq;
@@ -153,6 +155,7 @@ struct Room {
         for (PlayerId i=1; i<kMaxPlayers; ++i) {
             auto& g = guests[i];
             if (!g.ready || now-g.reported>=8) {
+                interactions.Ready(i,false,true);
                 g.spawned = g.wanted = g.ready = false;
                 continue;
             }
@@ -237,12 +240,14 @@ struct Room {
     Guest guests[kMaxPlayers];
     Dedicated host;
     Session& session;
+    ambient::Interactions interactions{simulation,session};
     explicit Room(bool lan, bool pvp) : host(RoomConfig(), lan), session(host.session) {
         rules.SetProvider(kNoPlayer);
         rules.Dedicated(true);
         session.On(0x010B, [this](PlayerId id, ByteReader& r) {
             guests[id].ready = r.U8() != 0;
             guests[id].reported = Now();
+            interactions.Ready(id,guests[id].ready,provider==kHostPlayer);
             Elect();
         });
         session.On(0x010C, [this](PlayerId id, ByteReader& r) {
@@ -256,6 +261,10 @@ struct Room {
         session.authorizeApp = [this,pvp](uint16_t msg, PlayerId from, PlayerId to, auto bytes, Reliability rel) {
             if (msg == 0x0400 && (to >= kMaxPlayers || !guests[to].generation)) return false;
             const bool ok = rules.AllowSession(session, msg, from, to, bytes, rel, Now(), pvp);
+            if (ok && from && from<kMaxPlayers) {
+                if (msg==0x0100) interactions.Sample(from,bytes,Now());
+                if (msg==0x0101) return interactions.Park(from,bytes,Now());
+            }
             if (ok && msg == 0x0100 && from && from<kMaxPlayers && provider==kHostPlayer) {
                 auto& g = guests[from];
                 const auto* p = rules.State().Find(from);
@@ -297,6 +306,7 @@ struct Room {
             auto& guest = guests[p.id];
             if (guest.generation) guest.Emit(p.id, "playerDisconnect");
             guest = {};
+            interactions.Drop(p.id,Now());
             rules.Drop(p.id);
             Elect();
         };
