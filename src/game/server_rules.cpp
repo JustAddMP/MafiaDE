@@ -14,8 +14,45 @@
 namespace mc::game::server {
 using namespace net;
 
+void WriteCorrection(ByteWriter& w, const Correction& c) {
+    w.U8(c.flags);
+    w.U32(c.stamp);
+    w.U8(c.health);
+    for (auto value : c.position) w.F32(value);
+    for (auto value : c.rejected) w.F32(value);
+}
+
+bool ReadCorrection(ByteReader& r, Correction& c) {
+    c.flags = r.U8();
+    c.stamp = r.U32();
+    c.health = r.U8();
+    for (auto& value : c.position) value = r.F32();
+    for (auto& value : c.rejected) value = r.F32();
+    return r.Ok() && r.AtEnd() && (c.flags == kPosition || c.flags == kHealth || c.flags == kAdminHealth) && c.health <= 100 &&
+           player_wire::InRange(c.position.data(), 3, player_wire::kMaxCoord) &&
+           player_wire::InRange(c.rejected.data(), 3, player_wire::kMaxCoord);
+}
+
+Correction Rules::TakeCorrection(PlayerId id) {
+    if (id >= kMaxPlayers) return {};
+    const auto c = peers_[id].correction;
+    peers_[id].correction = {};
+    return c;
+}
+
 static uint64_t Key(PlayerId owner, uint32_t guid) {
     return (uint64_t(owner) << 32) | guid;
+}
+
+bool Rules::SetHealth(PlayerId id, int hp, double now) {
+    if (hp < 0 || hp > 100 || !std::isfinite(now) || !world_.Connect(id) || !world_.SetHealth(id, hp)) return false;
+    auto& p = peers_[id];
+    p.adminUntil = now + 0.6;
+    p.damageUntil = p.downUntil = 0;
+    const auto& pos = world_.Find(id)->position;
+    p.correction = {kAdminHealth, p.stamp, static_cast<uint8_t>(hp), pos, pos};
+    p.nextCorrection = now + 0.2;
+    return true;
 }
 
 void Rules::Drop(PlayerId id) {
@@ -32,7 +69,7 @@ PlayerId Rules::Driver(uint64_t entity) const {
     return it == drivers_.end() ? static_cast<PlayerId>(entity >> 32) : it->second;
 }
 
-bool Rules::Sample(PlayerId from, std::span<const uint8_t> data, double now) {
+bool Rules::Sample(PlayerId from, std::span<const uint8_t> data, double now, bool privateSession) {
     ByteReader r(data);
     player_wire::PlayerState s;
     uint32_t stamp = 0;
@@ -43,23 +80,61 @@ bool Rules::Sample(PlayerId from, std::span<const uint8_t> data, double now) {
     if (car && (s.keyOwner >= kMaxPlayers || !s.vehId || s.model.empty() || (s.seat > 3 && s.seat != 9)))
         return false;
 
-    // A rejected sample must not advance time, change health or abandon the old seat.
+    const auto* prior = world_.Find(from);
+    const std::array<float, 3> incoming = {s.pos[0], s.pos[1], s.pos[2]};
+    auto correct = [&](uint8_t flags) {
+        if (prior && now >= p.nextCorrection) {
+            p.correction = {flags, stamp, static_cast<uint8_t>(prior->health), prior->position, incoming};
+            p.nextCorrection = now + 0.2;
+        }
+        return false;
+    };
+    if (prior && now < p.adminUntil && s.health != prior->health) return correct(kAdminHealth);
+    // Keep an in-flight PvP hit from being undone by a stale sample. Give the native damage script
+    // time to run before correcting HP. A downed guest normally respawns after five seconds.
+    if (!privateSession && prior && s.health > prior->health) {
+        if (now < p.downUntil) return correct(kHealth);
+        if (now < p.damageUntil) {
+            if (p.damageUntil - now > 0.4) return false;
+            return correct(kHealth);
+        }
+    }
+
+    // Require two consistent, increasing samples for a checkpoint/leash discontinuity. A single
+    // packet after silence no longer authorizes an arbitrary jump. Normal traffic spends distance.
+    const double gap = std::max(0.0, now - p.accepted);
+    const double speed = car || (prior && prior->entity) ? 150.0 : 30.0;
+    double budget = p.travel + std::min(gap, 0.5) * speed;
+    double spent = 0;
+    bool snap = privateSession || !prior || !prior->positioned;
+    if (!snap) {
+        auto distance = [&](const auto& v) {
+            return std::hypot(s.pos[0] - v[0], s.pos[1] - v[1], s.pos[2] - v[2]);
+        };
+        spent = distance(prior->position);
+        if (spent > budget) {
+            const double since = now - p.candidateAt;
+            snap = gap >= 0.5 && p.candidateAt >= 0 && since >= 0 && since < 0.5 &&
+                   static_cast<int32_t>(stamp - p.candidateStamp) > 0 &&
+                   distance(p.candidate) <= 3.0 + since * speed;
+            if (!snap) {
+                if (p.candidateAt < 0 || static_cast<int32_t>(stamp - p.candidateStamp) > 0) {
+                    p.candidate = incoming;
+                    p.candidateAt = now;
+                    p.candidateStamp = stamp;
+                }
+                // Avoid moving a seated actor, a dead body, or a player loading another part of the map.
+                if (gap < 0.5 && !car && !prior->entity && prior->health && s.health && spent < 40)
+                    return correct(kPosition);
+                return false;
+            }
+        }
+    }
+    // Rejection must leave the accepted state, clock and previous seat intact.
     auto draft = world_;
     draft.Connect(from);
-    draft.SetHealth(from, std::min<int>(s.health, 100));  // native observation reconciles pending hits
-    // Story loads, leash teleports and respawns may snap across town. Require a gap before accepting a jump.
-    const double gap = std::max(0.0, now - p.accepted);
-    const auto* prior = world_.Find(from);
-    const bool snap = !prior || !prior->positioned || gap >= 0.5;
-    const double budget = snap ? 4e6 : p.travel + gap * (car || prior->entity ? 150 : 30);
-    double spent = 0;
-    if (!snap) {
-        const auto& prev = prior->position;
-        spent = std::hypot(s.pos[0] - prev[0], s.pos[1] - prev[1], s.pos[2] - prev[2]);
-        if (spent > budget) return false;
-    }
-    if (s.health && !draft.Move(from, stamp, {s.pos[0], s.pos[1], s.pos[2]}, static_cast<float>(budget)))
-        return false;
+    draft.SetHealth(from, std::min<int>(s.health, 100));
+    if (s.health && !draft.Move(from, stamp, incoming, snap ? 4e6f : static_cast<float>(budget))) return false;
     if (car && s.health && s.seat != 9) {
         const auto key = Key(s.keyOwner, s.vehId);
         if (!draft.Claim(from, key, s.seat)) {
@@ -76,12 +151,17 @@ bool Rules::Sample(PlayerId from, std::span<const uint8_t> data, double now) {
     } else {
         draft.Release(from);  // seat 9 means still entering
     }
+    if (!privateSession && from != kHostPlayer && !s.health && (!prior || prior->health || p.downUntil == 0))
+        p.downUntil = now + 4.5;
+    if (s.health) p.downUntil = 0;
     world_ = draft;
+    p.candidateAt = -1;
+    p.correction = {};
     p.denied = {};
     p.state.assign(data.begin(), data.end());
     p.stamp = stamp;
     p.accepted = now;
-    p.travel = std::min(12.0, budget - spent);
+    p.travel = snap ? 12.0 : std::min(12.0, budget - spent);
     return true;
 }
 
@@ -113,7 +193,7 @@ bool Rules::Replay(PlayerId id, ByteWriter& out) const {
     return true;
 }
 
-bool Rules::Hit(PlayerId from, PlayerId target, ByteReader& r, bool friendlyFire) {
+bool Rules::Hit(PlayerId from, PlayerId target, ByteReader& r, bool friendlyFire, double now) {
     if (target >= kMaxPlayers || target == from || r.U8() != target) return false;
     const float amount = r.F32();
     r.U8(); r.U8(); r.U32();  // damage kind, zone, weapon
@@ -132,18 +212,22 @@ bool Rules::Hit(PlayerId from, PlayerId target, ByteReader& r, bool friendlyFire
         for (int i = 0; i < 3; ++i) d2 += (a[i] - b[i]) * (a[i] - b[i]);
         if (d2 > 300 * 300) return false;
     }
-    return world_.Damage(target, static_cast<int>(std::ceil(amount)));
+    if (!world_.Damage(target, static_cast<int>(std::ceil(amount)))) return false;
+    // An NPC replica may have already hit the player locally. Leave its reconciliation to the native script.
+    peers_[target].adminUntil = 0;
+    if (!npc) peers_[target].damageUntil = now + 0.6;
+    return true;
 }
 
 bool Rules::Allow(uint16_t msg, PlayerId from, PlayerId target, std::span<const uint8_t> data,
-                  Reliability rel, double now, bool friendlyFire) {
+                  Reliability rel, double now, bool friendlyFire, bool privateSession) {
     const bool host = from == kHostPlayer, all = target == kAllPlayers, reliable = rel == Reliability::Reliable;
     if (from >= kMaxPlayers || (!all && target >= kMaxPlayers)) return false;
     ByteReader r(data);
     switch (msg) {
     case Lobby::kMsgState: case Lobby::kMsgStart: return host && all && reliable; // Core lobby state and start
     case Lobby::kMsgReady: return !host && target == kHostPlayer && reliable; // ready
-    case 0x0100: return all && !reliable && Sample(from, data, now);
+    case 0x0100: return all && !reliable && Sample(from, data, now, privateSession);
     case 0x0101: {
         const auto owner = r.U8();
         const auto guid = r.U32();
@@ -223,11 +307,12 @@ bool Rules::Allow(uint16_t msg, PlayerId from, PlayerId target, std::span<const 
         }
         return request ? target == authority && from != target : from == authority;
     }
-    case 0x0400: return reliable && Hit(from, target, r, friendlyFire);
+    case 0x0400: return reliable && Hit(from, target, r, friendlyFire, now);
     // Guest reports and requests go only to the server. Existing handlers validate their game-specific bodies.
     case 0x0205: case 0x0207: case 0x0209: case 0x0223: case 0x0230: case 0x0233: case 0x0271:
     case 0x0284: case 0x0410: return !host && target == kHostPlayer && reliable;
-    case 0x0104: case kReplay: case kSeatDenied: return host && !all && reliable;
+    case 0x0104: case kReplay: case kSeatDenied: case kCorrection:
+    case 0x0108: case 0x0109: return host && !all && reliable;
     // Mission, world, NPCs, traffic, doors, police, items and pedestrians originate on the host.
     case 0x0200: case 0x0201: case 0x0202: case 0x0203: case 0x0206: case 0x0208:
     case 0x0211: case 0x0212: case 0x0213: case 0x0214:

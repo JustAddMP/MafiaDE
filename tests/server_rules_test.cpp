@@ -87,7 +87,12 @@ int main() {
     walk.pos[0] = 500;
     CHECK(!sample(1, 19, walk));
     CHECK(!sample(1, 21, walk, 1.01));
-    CHECK(sample(1, 22, walk, 1.75)); // checkpoint snap
+    CHECK(!sample(1, 22, walk, 1.30)); // lethal hit cannot immediately be undone
+    const auto damage = rules.TakeCorrection(1);
+    CHECK(damage.flags == server::kHealth && damage.health == 0 && damage.stamp == 22);
+    CHECK(!sample(1, 23, walk, 1.75)); // a lone packet cannot establish a checkpoint snap
+    CHECK(!sample(1, 23, walk, 1.76));
+    CHECK(sample(1, 24, walk, 1.8)); // stable new location after the grace period
     CHECK(!hit(2, 1, 10, 0));
     rules.Drop(1);
     CHECK(!rules.Replay(1, replay));
@@ -99,6 +104,21 @@ int main() {
     CHECK(sample(1, 2, walk));
     walk.pos[0] = 520;
     CHECK(!sample(1, 3, walk));   // a second packet does not grant another burst
+    const auto correction = rules.TakeCorrection(1);
+    CHECK(correction.flags == server::kPosition && correction.position[0] == 510 && correction.rejected[0] == 520);
+    CHECK(!rules.TakeCorrection(1).flags);
+    ByteWriter wire;
+    server::WriteCorrection(wire, correction);
+    CHECK(wire.Size() == 30);
+    server::Correction decoded;
+    ByteReader packet(wire.Span());
+    CHECK(server::ReadCorrection(packet, decoded) && decoded.stamp == 3 && decoded.position == correction.position);
+    ByteReader shortPacket(wire.Span().first(29));
+    CHECK(!server::ReadCorrection(shortPacket, decoded));
+    CHECK(!rules.Allow(server::kCorrection, 1, 2, wire.Span(), R, 1, true));
+    CHECK(rules.Allow(server::kCorrection, 0, 1, wire.Span(), R, 1, true));
+    CHECK(!rules.Allow(0x0108, 1, 2, {}, R, 1, true));
+    CHECK(rules.Allow(0x0109, 0, 1, {}, R, 1, true));
     CHECK(sample(1, 4, walk, 1.3));
     const auto request = car_damage::WriteRequest({car_damage::CarRef::kPlayer, 0, 77});
     CHECK(rules.Allow(0x0252, 1, 2, request, R, 1, true));
@@ -109,7 +129,8 @@ int main() {
     for (int i = 0; i < 7; ++i) parked.F32(0);
     parked.U8(0);
     CHECK(!rules.Allow(0x0101, 0, kAllPlayers, parked.Span(), R, 1, true));
-    CHECK(sample(2, 22, walk, 2));
+    CHECK(!sample(2, 22, walk, 2));
+    CHECK(sample(2, 23, walk, 2.01));
     CHECK(rules.Allow(0x0101, 2, kAllPlayers, parked.Span(), R, 2, true));
     rules.Drop(2);
     CHECK(!rules.Allow(0x0101, 2, kAllPlayers, parked.Span(), R, 2, true));
@@ -122,6 +143,29 @@ int main() {
     CHECK(!rules.Allow(0x0230, 1, kAllPlayers, {}, R, 1, true));
     CHECK(rules.Allow(0x0230, 1, 0, {}, R, 1, true));
     CHECK(!rules.Allow(0x0424, 1, 0, {}, U, 1, true));
+    // Downed guests cannot report an immediate heal or extend the lock by publishing more zeros.
+    walk.health = 0;
+    CHECK(sample(1, 5, walk, 2));
+    CHECK(sample(1, 6, walk, 3));
+    walk.health = 100;
+    CHECK(!sample(1, 7, walk, 5));
+    CHECK(sample(1, 8, walk, 7));
+    CHECK(!rules.SetHealth(3, 101, 7) && !rules.State().Find(3));
+    CHECK(!rules.SetHealth(kNoPlayer, 50, 7));
+    CHECK(rules.SetHealth(3, 40, 7));  // before the first sample
+    const auto admin = rules.TakeCorrection(3);
+    CHECK(admin.flags == server::kAdminHealth && admin.health == 40);
+    CHECK(!sample(3, 1, walk, 7.1));
+    walk.health = 40;
+    CHECK(sample(3, 2, walk, 7.2));
+    walk.health = 90;
+    CHECK(!sample(3, 3, walk, 7.4));
+    CHECK(sample(3, 4, walk, 7.7)); // legitimate medkit
+    walk.pos[0] = 5000;
+    ByteWriter solo;
+    Write(solo, walk, 400);
+    CHECK(rules.Allow(0x0100, 0, kAllPlayers, solo.Span(), U, 2, true, true));
+    CHECK(rules.State().Find(0)->position[0] == 5000 && !rules.TakeCorrection(0).flags);
     std::puts("server rules passed");
     return 0;
 }
