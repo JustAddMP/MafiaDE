@@ -8,6 +8,17 @@ mission cars are not doubled. Since 0.17.0 the host's game runs the whole world 
 pedestrians and enemies (a friend's game shows copies of them and makes none of its own); a friend who goes more than
 400 m from the host is counted down and brought back beside him.
 
+## Development build 0.18.0
+
+Starting MafiaCoop opens a private server inside the game process. It accepts no guests, advertises no Steam
+lobby and keeps solo saves and profile progression enabled. Use **CO-OP** to host for friends or join a game.
+An explicit host, join address or Steam invite takes precedence. Set `auto_host=0` in `MafiaCoop.ini` to start
+without a private session. Everyone in a shared session needs the same build and game.
+
+The server checks local and guest player updates before relay, arbitrates seats, and sends accepted player
+appearance and state to newcomers. See [server rules and limits](docs/protocol.md#server-rules-in-0180).
+This development build still needs live game testing.
+
 ## Download
 
 The current version is the **0.17.1 pre-release** (checked on one PC with two copies of the game, not yet tested

@@ -119,7 +119,9 @@ Code: `src/game/player_sync.{h,cpp}` (C++: wire format, buffering, interpolation
 | 0x0102 | PlayerModel | every peer -> everyone (`Broadcast`) | R | str model, str look |
 | 0x0103 | PeerPaused | every peer -> everyone (`Broadcast`) | R | u8 flags (bit0 paused), u8 reason (0 resumed, 1 no script tick, 2 the game's paused tick only), u32 ms paused so far (on the resume: how long it lasted). 0.16.0; see "A paused game" below |
 | 0x0104 | ParkedCars | host -> a player who joined or came back (`SendTo`) | R | u8 version (1), u8 count (<= 24), count x { u8 keyOwner, u32 vehId, str model, f32 x, y, z, f32 qx, qy, qz, qw, u8 flags } (0.16.0; see "Parked cars for late joiners") |
-| 0x0105-0x0107 | reserved (player sync events, sync architecture package `players`) | | | |
+| 0x0105 | ServerReplay | host -> newcomer | R | u8 origin, u16 model byte length, PlayerModel (if present), PlayerState (if present, remainder) |
+| 0x0106 | SeatDenied | host -> claimant (including local) | R | u8 keyOwner, u32 vehId, u8 seat, u8 keeper |
+| 0x0107 | reserved (player sync events, sync architecture package `players`) | | | |
 | 0x0108-0x01FF | reserved (phase 3 events) | | | |
 
 PlayerState v5 carries a complete sample in each datagram. Positions and velocities use
@@ -1496,3 +1498,29 @@ per remote player; `tools/sync_compare.py` prints "Latency" (p50 / p95 / max per
 `latency (send -> applied, p50/p95/max): ...` line every 10 s. Messages a system took after its tick had stopped
 for over a second (a guest in the menus or on a loading screen: WorldEnv received in the menu, applied once the
 world is loaded) are `LAT held=1`, left out of those stats and listed apart ("waited for the game's tick").
+
+
+## Server rules in 0.18.0
+
+The game module opts into Core's private loopback host. Explicit host and join options still select shared
+sessions. Core authenticates the sender slot and checks the game and build at join. The host runs
+`server::Rules::Allow` on its own sends and on incoming application messages before dispatch or relay.
+Only declared message routes are permitted. Guest world requests go to the host for their subsystem's
+decision. Only the host may publish the mission, world, enemies, traffic, pedestrians and door snapshots.
+
+- PlayerState uses millisecond stamps with wraparound. The movement allowance starts at 12 m, replenishing
+  at 30 m/s on foot or 150 m/s in vehicles. A gap of at least 500 ms since the last accepted sample permits
+  a new baseline for a checkpoint load, respawn or leash teleport.
+- The first accepted live claim wins a seat. A rejected sample changes no accepted state. Seat 9 is transitional.
+  Exit, death, disconnect and replacement release claims. A denied player gets a reliable correction, repeated
+  at most once per 350 ms while the conflict persists. The client requests an exit only for the matching key and
+  seat. Shared vehicle damage belongs to the driver or last parked driver. The key owner supplies the look.
+- The host validates Hit routing, source, amount, direction, friendly fire and a 300 m PvP distance bound.
+  Only the host may originate NPC hits. Accepted damage updates the server health estimate. The next accepted
+  native sample reconciles it because the game handles armour, covered NPC hits, downing, healing and respawns.
+- Newcomers and rejoining players receive the current accepted model and state for each other active player
+  alongside the existing subsystem snapshots. Disconnection clears the slot's replay data and ownership.
+
+The game still simulates movement, physics and the local damage response. The server does not independently
+prove line of sight, reconstruct collisions, validate healing or prevent deliberate gaps in movement updates.
+Use trusted peers. The baseline and seat exit require live checks for engine behaviour and timing.
