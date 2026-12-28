@@ -16,7 +16,7 @@ with `node standalone/verify.mjs out/dedicated`.
 The host binds to loopback by default. Add `--lan` to bind all IPv4 interfaces
 on a trusted network. Do not expose this preview to the public Internet.
 Player damage from other players requires `--pvp`. The server reserves slot
-zero and accepts seven guests in the 0.19.0 development build. The 0.18.0
+zero and accepts seven guests in the 0.19.1 preview. The 0.18.0
 pre-release accepts three. Use matching versions on all clients. Stop the
 direct executable with Ctrl+C. The LAN browser queries UDP 27962. If that
 port is already in use, direct address joins still work.
@@ -24,12 +24,12 @@ port is already in use, direct address joins still work.
 Use the matching development client, join the server's IPv4 address and port
 over UDP, then select **Join Game** for Free Ride. A Steam lobby is unnecessary.
 The server checks player updates, seat ownership and hits, supplies late-join
-state, and sends corrections. By default 0.19.0 elects one active Free
+state, and sends corrections. By default the server elects one active Free
 Ride client to simulate traffic, police and pedestrians. This follows the
 provider's streamed area. Entities rebuild when the role moves to another
 client. The server owns time, weather and permission to heal. It accepts
 local damage reports and schedules a respawn five seconds after death.
-Story progression requires an embedded host. Live gameplay is unverified.
+Story progression requires an embedded host. See the [one-PC test results](../docs/preview-0191.md).
 
 To specify the starting hour, time flow and weather, set `JUSTADDMP_WORLD`
 to the path of a text file containing one line such as `17 0 _default_game_rainy`.
@@ -40,7 +40,7 @@ actor positions, set [JUSTADDMP_STATE](persistence.md) to a unique checkpoint
 path. Each server writes its own file. Periodic saves run in the background
 every 30 seconds. Ctrl+C and a stop command both save before shutdown.
 
-## Optional server traffic in 0.19.0
+## Optional server traffic
 
 Set `JUSTADDMP_ROUTES` to an absolute path before starting the native server.
 The server then advances its own cars, patrols and walkers at 60 Hz and
@@ -86,7 +86,7 @@ Use smooth curves with enough clearance for the 2.2 m vehicle radius.
 This mode replaces the elected game. It accepts nearby door interactions,
 vehicle handovers, damage and pedestrian death reports. It cannot scan a
 player's streamed items or generate mission AI. Player vehicles still
-supply motion samples. Only synthetic routes have been tested.
+supply motion samples. A short route based on observed traffic was tested with two local clients.
 
 ### Coordinated patrols and scenery
 
