@@ -1,3 +1,4 @@
+#include "game/world_provider.h"
 #include "game/mission_sync.h"
 #include "game/latency.h"
 
@@ -629,7 +630,7 @@ bool SafeToken(const std::string& s) {
 }
 
 void OnMissionState(net::PlayerId from, net::ByteReader& r) {
-    if (from != 0 || (_session && _session->IsHost())) return;
+    if (world_sync::Dedicated() || from != 0 || (_session && _session->IsHost())) return;
     HostView v;
     v.quest = r.Str(96);
     v.cp = r.Str(96);
@@ -653,7 +654,7 @@ void OnMissionState(net::PlayerId from, net::ByteReader& r) {
 }
 
 void OnHostSave(net::PlayerId from, net::ByteReader& r) {
-    if (from != 0 || (_session && _session->IsHost())) return;
+    if (world_sync::Dedicated() || from != 0 || (_session && _session->IsHost())) return;
     const uint32_t seq = r.U32();
     std::string id = r.Str(96);
     const uint32_t n = r.U32();
@@ -668,7 +669,7 @@ void OnHostSave(net::PlayerId from, net::ByteReader& r) {
 }
 
 void OnCutscene(net::PlayerId from, net::ByteReader& r) {
-    if (from != 0 || (_session && _session->IsHost())) return;
+    if (world_sync::Dedicated() || from != 0 || (_session && _session->IsHost())) return;
     std::string name = r.Str(96);
     if (r.Failed() || !SafeToken(name)) return;
     Shared& sh = S();
@@ -732,7 +733,7 @@ void OnMissionFail(net::PlayerId from, net::ByteReader& r) {
 }
 
 void OnFailVerdict(net::PlayerId from, net::ByteReader& r) {
-    if (from != 0 || (_session && _session->IsHost())) return;
+    if (world_sync::Dedicated() || from != 0 || (_session && _session->IsHost())) return;
     const uint8_t kind = r.U8();
     const uint32_t seq = r.U32();
     const uint32_t reason = r.U32();
@@ -1651,7 +1652,7 @@ void MissionSync::Tick(float dt) {
         MC_LOG_INFO("mission: test start of %s: %s", start.c_str(), ok ? "loading" : "cannot start now");
     }
     Shared& sh = S();
-    const bool active = _session->IsActive();
+    const bool active = _session->IsActive() && !world_sync::Dedicated();
     const bool isHost = _session->IsHost();
     {
         std::lock_guard lock(sh.mu);
@@ -1734,7 +1735,7 @@ void MissionSync::Tick(float dt) {
 }
 
 bool MissionSync::StartStory() {
-    if (!_session || !_session->IsActive()) return false;
+    if (world_sync::Dedicated() || !_session || !_session->IsActive()) return false;
     if (_session->IsHost()) {
         {
             Shared& sh = S();
@@ -1754,7 +1755,7 @@ bool MissionSync::StartStory() {
 }
 
 bool MissionSync::StartChapter(const std::string& quest) {
-    if (!_session || !_session->IsActive() || ReplayFile(quest).empty()) return false;
+    if (world_sync::Dedicated() || !_session || !_session->IsActive() || ReplayFile(quest).empty()) return false;
     const Point start{quest, "cp_010"};
     const bool host = _session->IsHost();
     if (host) save_guard::Block(true);  // before the load: nothing of this chapter goes into the host's slots

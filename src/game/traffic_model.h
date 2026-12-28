@@ -42,7 +42,7 @@ constexpr uint16_t kRetiredLast = 0x0227;
 // a guest reads TrafficSpawn / Despawn / States from the host only; the host reads TrafficBump from a guest only;
 // everything else (the host's own messages back, a guest's traffic, another guest's bump, the retired ids) is ignored.
 enum class Inbound : uint8_t { Ignore, Spawn, Despawn, States, Bump };
-Inbound Route(uint16_t id, bool weHost, net::PlayerId from);
+Inbound Route(uint16_t id, bool weHost, net::PlayerId from, net::PlayerId provider = net::kHostPlayer);
 // Who runs which half: the host's game is the only authority (scans its traffic, sends it to each guest); a guest's game
 // only shows the host's cars (no scan, nothing sent but the bump reports of its copies).
 inline bool RunsAuthority(bool isHost) { return isHost; }

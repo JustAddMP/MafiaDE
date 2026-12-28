@@ -1,3 +1,4 @@
+#include "game/world_provider.h"
 #include "game/world_env.h"
 
 #include "core/log.h"
@@ -75,7 +76,7 @@ double _lastReadingAt = -1e9;  // guest: our game's last reading (a gap: a new w
 uint32_t _sets = 0, _catchUps = 0;
 
 void OnWorldEnv(net::PlayerId from, net::ByteReader& r) {
-    if (!_session || _session->IsHost() || from != net::kHostPlayer) return;
+    if (!_session || world_sync::Provides(*_session) || from != world_sync::Source()) return;
     Env e;
     if (!Read(r, e)) {
         MC_LOG_WARN("world: bad WorldEnv dropped");
@@ -316,7 +317,7 @@ void WorldEnvSync::Detach() {
 void WorldEnvSync::Tick(float) {
     if (!_session) return;
     Shared& sh = S();
-    const bool active = _session->IsActive(), host = _session->IsHost();
+    const bool active = world_sync::Active(*_session), host = world_sync::Provides(*_session);
     const double now = Now();
     bool have = false;
     Env env;
@@ -340,7 +341,7 @@ void WorldEnvSync::Tick(float) {
     if (have) _sender.Sample(env.t, env.flow, env.weather, env.sampleMs);
     std::vector<std::pair<net::PlayerId, uint32_t>> guests;
     for (const auto& p : _session->Players())
-        if (p.id != _session->LocalId()) guests.push_back({p.id, p.joinSeq});
+        if (world_sync::RealPlayer(p.id) && p.id != _session->LocalId()) guests.push_back({p.id, p.joinSeq});
     const HostSender::Plan plan = _sender.Tick(now, guests);
     if (!plan.broadcast && plan.to.empty()) return;
     net::ByteWriter w(128);
@@ -361,7 +362,7 @@ void WorldEnvSync::Tick(float) {
 }
 
 void WorldEnvSync::GetStatus(std::vector<render::OverlayLine>& out) {
-    if (!_session || !_session->IsActive()) return;
+    if (!_session || !world_sync::Active(*_session)) return;
     Shared& sh = S();
     std::lock_guard lock(sh.mu);
     if (!sh.status.empty()) out.push_back({sh.status, 0xFFB0C4DE});

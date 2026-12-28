@@ -226,7 +226,7 @@ function K.Round(ev)
         local every = (M.now - K.born[net] < FRESH) and ROUND or TRAFFIC_EVERY
         if M.now - (K.read[net] or -99) >= every - 0.01 then
           K.read[net] = M.now
-          if emit(ev, "t" .. net, c.ent, "C", 0) then n, cop = n + 1, cop + 1 end
+          if emit(ev, "t" .. net, c.ent, "C", tonumber(M.worldProvider) or 0) then n, cop = n + 1, cop + 1 end
         end
       end
     end

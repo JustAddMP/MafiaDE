@@ -1,3 +1,4 @@
+#include "game/world_provider.h"
 #include "game/item_sync.h"
 #include "game/latency.h"
 
@@ -68,7 +69,7 @@ void Append(const std::string& line) {
 // ---- messages ----------------------------------------------------------------------------------------------------------
 // ItemStates: u8 n (at most 16), then n x: u32 key, u8 type, f32 x y z, str name
 void OnStates(net::PlayerId from, net::ByteReader& r) {
-    if (from != net::kHostPlayer || (_session && _session->IsHost())) return;
+    if (from != world_sync::Source() || (_session && world_sync::Provides(*_session))) return;
     const uint8_t n = r.U8();
     std::vector<Item> list;
     for (uint8_t i = 0; i < n && i < items::kPerPacket; ++i) {
@@ -85,7 +86,7 @@ void OnStates(net::PlayerId from, net::ByteReader& r) {
 
 // ItemTake (host): u32 key, u8 type, f32 x y z (where the guest's copy lay)
 void OnTake(net::PlayerId from, net::ByteReader& r) {
-    if (!_session || !_session->IsHost() || from == net::kHostPlayer) return;
+    if (!_session || !world_sync::Provides(*_session) || from == world_sync::Source()) return;
     const uint32_t key = r.U32();
     const uint8_t type = r.U8();
     const float x = r.F32(), y = r.F32(), z = r.F32();
@@ -111,7 +112,7 @@ void OnTake(net::PlayerId from, net::ByteReader& r) {
 
 // ItemGone (guest): u32 key, u8 by (player id, 255 nobody), u8 reason (0 taken, 1 forget)
 void OnGone(net::PlayerId from, net::ByteReader& r) {
-    if (!_session || _session->IsHost() || from != net::kHostPlayer) return;
+    if (!_session || world_sync::Provides(*_session) || from != world_sync::Source()) return;
     const uint32_t key = r.U32();
     const uint8_t by = r.U8(), reason = r.U8();
     if (r.Failed() || reason > 1) return;
@@ -384,8 +385,8 @@ void ItemSync::Tick(float) {
     std::vector<std::string> collect;
     {
         std::lock_guard lock(sh.mu);
-        sh.active = _session->IsActive();
-        sh.isHost = _session->IsHost();
+        sh.active = world_sync::Active(*_session);
+        sh.isHost = world_sync::Provides(*_session);
         sh.self = _session->LocalId();
         sh.guest.SetSelf(sh.self);
         collect.swap(sh.outCollect);
@@ -397,7 +398,7 @@ void ItemSync::Tick(float) {
             takes = sh.guest.TakeTakes();
         }
     }
-    if (!_session->IsActive()) return;
+    if (!world_sync::Active(*_session)) return;
     for (const std::string& name : collect) {
         if (!items::CollectibleName(name)) continue;
         net::ByteWriter w;
@@ -407,7 +408,7 @@ void ItemSync::Tick(float) {
         MC_LOG_INFO("items: we collected %s: the others hear it (each keeps his own)", name.c_str());
         if (core::trace::IsOpen()) core::trace::Line("COL", "from=%u name=%s", _session->LocalId(), name.c_str());
     }
-    if (_session->IsHost()) {
+    if (world_sync::Provides(*_session)) {
         for (auto& buf : items::PackStates(states))
             if (_session->Broadcast(kMsgItemStates, buf, net::Reliability::Unreliable)) ++_statesSent;
         for (const items::Gone& g : gones) {
@@ -434,7 +435,7 @@ void ItemSync::Tick(float) {
         w.F32(t.x);
         w.F32(t.y);
         w.F32(t.z);
-        _session->SendToHost(kMsgItemTake, w.Span(), net::Reliability::Reliable);
+        world_sync::Send(*_session, kMsgItemTake, w.Span(), net::Reliability::Reliable);
         ++_takesSent;
         MC_LOG_INFO("items: we took the host's item %u (type %u at %.1f %.1f %.1f): asking the host", t.key, t.type,
                     t.x, t.y, t.z);
@@ -444,7 +445,7 @@ void ItemSync::Tick(float) {
 }
 
 void ItemSync::GetStatus(std::vector<render::OverlayLine>& out) {
-    if (!_session || !_session->IsActive()) return;
+    if (!_session || !world_sync::Active(*_session)) return;
     Shared& sh = S();
     std::string st;
     size_t a = 0, b = 0;
@@ -459,7 +460,7 @@ void ItemSync::GetStatus(std::vector<render::OverlayLine>& out) {
         }
     }
     char buf[400];
-    if (_session->IsHost())
+    if (world_sync::Provides(*_session))
         std::snprintf(buf, sizeof buf, "%s (shared %zu; states %u, takes in %u, gones %u, collectibles %u/%u)",
                       st.empty() ? "items: -" : st.c_str(), a, _statesSent, _takesRecv, _gonesSent, _colSent, _colRecv);
     else

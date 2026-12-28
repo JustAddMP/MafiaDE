@@ -126,7 +126,7 @@ end
 function B.ShowsNpc(from, key)
   local n = N()
   if not n or not n.host then return false end
-  if not M.isHost then
+  if not M.worldHost then
     -- another guest's own NPC is known here by the host's relay key for it (npc_sync.lua N.RelayKey, several guests);
     -- the host's NPCs (from "0") by their own key
     local s
@@ -203,7 +203,7 @@ function B.OnHear(m)
   elseif cls == "npc" then
     -- the host's NPCs are the host's to tell; on a guest only the NPCs that are his own (npc_sync.lua N.owned)
     local n = N()
-    if M.isHost or (n and n.owned and n.owned[oid]) then owner, npc = "npc", oid else owner = "other" end
+    if M.worldHost or (n and n.owned and n.owned[oid]) then owner, npc = "npc", oid else owner = "other" end
   elseif cls ~= "none" then
     owner = "other"
   end
@@ -287,7 +287,7 @@ function B.OnCarProblem(m)
     return
   end
   local T = M.Traffic
-  local traffic = M.isHost and T and T.list and T.list[id]
+  local traffic = M.worldHost and T and T.list and T.list[id]
   if traffic then  -- one of our traffic cars (traffic_sync.lua): the guests near it have copies (the C++ side knows
                    -- which are shared; the rest are dropped there)
     mc_boom_own_blast(p.x, p.y, p.z)

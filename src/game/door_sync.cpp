@@ -1,3 +1,4 @@
+#include "game/world_provider.h"
 #include "game/door_sync.h"
 #include "game/latency.h"
 
@@ -110,7 +111,7 @@ void TraceApplies(const std::vector<Apply>& list, size_t from) {
 // ---- messages (render thread) ------------------------------------------------------------------------------------------
 // Host: a guest's player changed a door on his game.
 void OnEvent(net::PlayerId from, net::ByteReader& r) {
-    if (!_session || !_session->IsHost() || from == net::kHostPlayer) return;
+    if (!_session || !world_sync::Provides(*_session) || from == world_sync::Source()) return;
     Event ev;
     if (!ReadEvent(r, ev)) {
         MC_LOG_WARN("doors: bad DoorEvent from player %u dropped", from);
@@ -156,7 +157,7 @@ void OnEvent(net::PlayerId from, net::ByteReader& r) {
 
 // Guest: a door change from the host (his, a player's or his world's).
 void OnApply(net::PlayerId from, net::ByteReader& r) {
-    if (!_session || _session->IsHost() || from != net::kHostPlayer) return;
+    if (!_session || world_sync::Provides(*_session) || from != world_sync::Source()) return;
     Event ev;
     if (!ReadEvent(r, ev)) {
         MC_LOG_WARN("doors: bad DoorApply dropped");
@@ -187,7 +188,7 @@ void OnApply(net::PlayerId from, net::ByteReader& r) {
 }
 
 void OnSnapshot(net::PlayerId from, net::ByteReader& r) {
-    if (!_session || _session->IsHost() || from != net::kHostPlayer) return;
+    if (!_session || world_sync::Provides(*_session) || from != world_sync::Source()) return;
     std::vector<SnapEntry> list;
     if (!ReadSnapshot(r, list)) {
         MC_LOG_WARN("doors: bad DoorSnapshot dropped");
@@ -208,7 +209,7 @@ void OnSnapshot(net::PlayerId from, net::ByteReader& r) {
 }
 
 void OnSnapRequest(net::PlayerId from, net::ByteReader& r) {
-    if (!_session || !_session->IsHost() || from == net::kHostPlayer) return;
+    if (!_session || !world_sync::Provides(*_session) || from == world_sync::Source()) return;
     SnapRequest q;
     if (!ReadRequest(r, q)) return;
     std::vector<SnapEntry> list;
@@ -455,7 +456,7 @@ void DoorSync::OnReconnected() {
 void DoorSync::Tick(float) {
     if (!_session) return;
     Shared& sh = S();
-    const bool active = _session->IsActive(), host = _session->IsHost();
+    const bool active = world_sync::Active(*_session), host = world_sync::Provides(*_session);
     const double now = Now();
     std::deque<Event> out;
     bool worldChanged = false, inWorld = false;
@@ -487,7 +488,7 @@ void DoorSync::Tick(float) {
         net::ByteWriter w;
         WriteEvent(w, ev);
         const bool sent = host ? _session->Broadcast(kMsgApply, w.Span(), net::Reliability::Reliable)
-                               : _session->SendToHost(kMsgEvent, w.Span(), net::Reliability::Reliable);
+                               : world_sync::Send(*_session, kMsgEvent, w.Span(), net::Reliability::Reliable);
         if (sent) ++_evSent;
         TraceEvent("tx", ev, sent ? "sent=1" : "sent=0");
     }
@@ -498,14 +499,14 @@ void DoorSync::Tick(float) {
         q.reason = _snapReason;
         net::ByteWriter w;
         WriteRequest(w, q);
-        if (_session->SendToHost(kMsgSnapRequest, w.Span(), net::Reliability::Reliable)) ++_snapReqs;
+        if (world_sync::Send(*_session, kMsgSnapRequest, w.Span(), net::Reliability::Reliable)) ++_snapReqs;
         core::trace::Line("DR", "ev=snapreq reason=%s p=%.1f,%.1f,%.1f", ReasonName(q.reason), pos.x, pos.y, pos.z);
         MC_LOG_INFO("doors: asking the host for the doors around us (%s)", ReasonName(q.reason));
     }
 }
 
 void DoorSync::GetStatus(std::vector<render::OverlayLine>& out) {
-    if (!_session || !_session->IsActive()) return;
+    if (!_session || !world_sync::Active(*_session)) return;
     Shared& sh = S();
     std::lock_guard lock(sh.mu);
     const Stats& st = sh.model.GetStats();

@@ -623,6 +623,11 @@ function P.Update(dt, cmds)
     P.amb, P.notAmb = {}, {}
     P.scanT, P.roundT = -10, -10
   end
+  if P.providerRevision ~= M.worldRevision then
+    P.providerRevision = M.worldRevision
+    P.DropAll("the world provider changed", not p)
+    P.amb, P.notAmb, P.scanT, P.roundT = {}, {}, -10, -10
+  end
   local isActive, isHost = false, false
   local list = {}
   for line in string.gmatch(cmds, "[^\n]+") do

@@ -1,3 +1,4 @@
+#include "game/world_provider.h"
 #include "game/leash_sync.h"
 
 #include "core/config.h"
@@ -352,7 +353,7 @@ void LeashSync::Detach() {
 
 void LeashSync::Tick(float) {
     if (!_session) return;
-    const bool active = _session->IsActive(), host = _session->IsHost();
+    const bool active = _session->IsActive() && !world_sync::Dedicated(), host = _session->IsHost();
     std::vector<Event> out;
     {
         Shared& sh = S();

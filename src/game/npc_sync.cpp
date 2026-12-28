@@ -1,3 +1,4 @@
+#include "game/world_provider.h"
 #include "game/npc_sync.h"
 #include "game/latency.h"
 
@@ -104,7 +105,7 @@ void Append(const std::string& line) {
 // ---- messages ----------------------------------------------------------------------------------------------------------
 // NpcStates2 / NpcInfo / NpcLeave: npc_replica.h.
 void OnStates2(net::PlayerId from, net::ByteReader& r) {
-    if (from != 0 || (_session && _session->IsHost())) return;
+    if (from != world_sync::Source() || (_session && world_sync::Provides(*_session))) return;
     npcrep::StatesMsg m;
     if (!npcrep::ReadStates(r, m)) return;
     ++_statesRecv;
@@ -115,7 +116,7 @@ void OnStates2(net::PlayerId from, net::ByteReader& r) {
 }
 
 void OnInfo(net::PlayerId from, net::ByteReader& r) {
-    if (from != 0 || (_session && _session->IsHost())) return;
+    if (from != world_sync::Source() || (_session && world_sync::Provides(*_session))) return;
     std::vector<npcrep::Info> infos;
     if (!npcrep::ReadInfos(r, infos)) return;
     Shared& sh = S();
@@ -127,7 +128,7 @@ void OnInfo(net::PlayerId from, net::ByteReader& r) {
 }
 
 void OnLeave(net::PlayerId from, net::ByteReader& r) {
-    if (from != 0 || (_session && _session->IsHost())) return;
+    if (from != world_sync::Source() || (_session && world_sync::Provides(*_session))) return;
     std::vector<uint16_t> nets;
     if (!npcrep::ReadLeaves(r, nets)) return;
     Shared& sh = S();
@@ -139,7 +140,7 @@ void OnLeave(net::PlayerId from, net::ByteReader& r) {
 }
 
 void OnDeath(net::PlayerId from, net::ByteReader& r) {
-    if (from != 0 || (_session && _session->IsHost())) return;
+    if (from != world_sync::Source() || (_session && world_sync::Provides(*_session))) return;
     const uint32_t key = r.U32();
     if (r.Failed()) return;
     Append("D " + std::to_string(key) + "\n");
@@ -147,7 +148,7 @@ void OnDeath(net::PlayerId from, net::ByteReader& r) {
 
 // NpcHit: u32 key, f32 amount, u8 dtype, u8 zone, u32 weapon, u8 flags (1 = lethal: the guest's replica died of it)
 void OnHit(net::PlayerId from, net::ByteReader& r) {
-    if (!_session || !_session->IsHost() || from == 0) return;
+    if (!_session || !world_sync::Provides(*_session) || from == world_sync::Source()) return;
     const uint32_t key = r.U32();
     const float amount = r.F32();
     const uint8_t dtype = r.U8(), zone = r.U8();
@@ -206,7 +207,7 @@ void HostRound() {
     std::vector<npcrep::Truth> truth;
     std::vector<net::PlayerId> guests;
     for (const auto& p : _session->Players())
-        if (p.id != net::kHostPlayer) guests.push_back(p.id);
+        if (world_sync::RealPlayer(p.id) && p.id != world_sync::Source()) guests.push_back(p.id);
     const double now = Now();
     {
         std::lock_guard lock(sh.mu);
@@ -219,7 +220,7 @@ void HostRound() {
             const long cls = std::strtol(l.c_str() + 3, &end, 10);
             if (!end || !npcrep::ParseState(end, it.s)) continue;
             it.cls = ClassOf(static_cast<int>(cls));
-            it.owner = net::kHostPlayer;
+            it.owner = world_sync::Source();
             items.push_back(std::move(it));
         }
         sh.pub.SetPeers(guests);
@@ -227,7 +228,7 @@ void HostRound() {
             auto v = sh.views.find(g);
             sh.pub.SetViewpoints(g, v != sh.views.end() ? std::vector<Vec3>{v->second} : std::vector<Vec3>{});
         }
-        sh.pub.Round(sh.roundMs, sh.roundAt, items, true, net::kHostPlayer);
+        sh.pub.Round(sh.roundMs, sh.roundAt, items, true, world_sync::Source());
         outs = sh.pub.Tick(now);
         truth = sh.pub.TakeTruth();
         for (net::PlayerId g : guests) {
@@ -403,7 +404,7 @@ void LogDrive(Shared& sh, net::PlayerId from, uint32_t key, const npcrep::Drive&
         ++sh.refusals;
         MC_LOG_INFO("npc: %s NPC %u (player %u's) does not follow its states (3 snaps in 20 s): hidden, a copy shown "
                     "(#%u)",
-                    from == net::kHostPlayer ? "our paired" : "the paired", key, from, sh.refusals);
+                    from == world_sync::Source() ? "our paired" : "the paired", key, from, sh.refusals);
     }
     if (d.lc.fix == net::motion::LocomotionCommand::Fix::Snap && core::trace::IsOpen())
         core::trace::Line("NPS", "key=%u from=%u kind=%u err=%.2f why=%s", key, from, static_cast<unsigned>(d.kind),
@@ -459,7 +460,7 @@ void MainTick(lua_State* L, float dt) {
         if (sh.active && !sh.isHost) {
             for (uint32_t key : sh.hostSet.Update(now)) {
                 sh.recordAt.erase(key);
-                if (sh.driven.erase(key)) vis::Event(vis::Kind::Npc, key, "forget", "rx", net::kHostPlayer);
+                if (sh.driven.erase(key)) vis::Event(vis::Kind::Npc, key, "forget", "rx", world_sync::Source());
             }
             if (now - sh.publishAt >= 1.0) {  // the session summaries' numbers (core/diag.h)
                 sh.publishAt = now;
@@ -479,7 +480,7 @@ void MainTick(lua_State* L, float dt) {
             }
             for (const npcrep::Drive& d : sh.hostSet.Commands(now, step)) {
                 AppendDrive(cmds, d.key, d);
-                LogDrive(sh, net::kHostPlayer, d.key, d);
+                LogDrive(sh, world_sync::Source(), d.key, d);
             }
         }
     }
@@ -535,17 +536,17 @@ void MainTick(lua_State* L, float dt) {
                 sh.hostSet.OnReport(rep);
                 auto dv = sh.driven.find(key);
                 if (dv == sh.driven.end() || dv->second != rep.kind) {
-                    vis::Event(vis::Kind::Npc, key, dv == sh.driven.end() ? "show" : "switch", "rx", net::kHostPlayer,
+                    vis::Event(vis::Kind::Npc, key, dv == sh.driven.end() ? "show" : "switch", "rx", world_sync::Source(),
                                "rk=%u", static_cast<unsigned>(rep.kind));  // rk: 1 a paired NPC, 2 a spawned copy
                     sh.driven[key] = rep.kind;
                 }
-                Record(sh, sh.hostSet, net::kHostPlayer, key, now);
+                Record(sh, sh.hostSet, world_sync::Source(), key, now);
             } else if (line.rfind("NX ", 0) == 0) {  // a replica no longer driven (unpaired, copy gone)
                 const double k = std::atof(line.c_str() + 3);
                 if (!(k > 0 && k <= 4294967295.0)) continue;
                 const uint32_t key = static_cast<uint32_t>(k);
                 if (!sh.isHost) sh.hostSet.Forget(key);
-                if (sh.driven.erase(key)) vis::Event(vis::Kind::Npc, key, "hide", "rx", net::kHostPlayer);
+                if (sh.driven.erase(key)) vis::Event(vis::Kind::Npc, key, "hide", "rx", world_sync::Source());
             } else if (line == "VPR") {  // the other players' positions follow
                 sh.views.clear();
             } else if (line.rfind("VP ", 0) == 0) {
@@ -653,8 +654,8 @@ void NpcSync::Tick(float dt) {
     {
         std::lock_guard lock(sh.mu);
         const bool wasHost = sh.isHost;
-        sh.active = _session->IsActive();
-        sh.isHost = _session->IsHost();
+        sh.active = world_sync::Active(*_session);
+        sh.isHost = world_sync::Provides(*_session);
         sh.localId = _session->LocalId();
         if (wasHost != sh.isHost) {  // a new role: nothing of the old one carries over
             sh.pub.Reset();
@@ -665,8 +666,8 @@ void NpcSync::Tick(float dt) {
         deaths.swap(sh.outDeaths);
         hits.swap(sh.outHits);
     }
-    if (!_session->IsActive()) return;
-    if (_session->IsHost()) {
+    if (!world_sync::Active(*_session)) return;
+    if (world_sync::Provides(*_session)) {
         HostRound();
         for (const auto& d : deaths) {
             net::ByteWriter w;
@@ -690,14 +691,14 @@ void NpcSync::Tick(float dt) {
         w.U8(static_cast<uint8_t>(zone));
         w.U32(static_cast<uint32_t>(weapon));
         w.U8(static_cast<uint8_t>(hitFlags & 1u));
-        _session->SendToHost(kMsgNpcHit, w.Span(), net::Reliability::Reliable);
+        world_sync::Send(*_session, kMsgNpcHit, w.Span(), net::Reliability::Reliable);
         ++_hitsSent;
     }
     // (nothing else goes from a guest: his NPCs that no host NPC is are held, never sent)
 }
 
 void NpcSync::GetStatus(std::vector<render::OverlayLine>& out) {
-    if (!_session || !_session->IsActive()) return;
+    if (!_session || !world_sync::Active(*_session)) return;
     Shared& sh = S();
     std::string st;
     size_t held = 0, known = 0;
@@ -713,7 +714,7 @@ void NpcSync::GetStatus(std::vector<render::OverlayLine>& out) {
         snaps = sh.hostSet.Snaps();
         refusals = sh.refusals;
     }
-    const bool host = _session->IsHost();
+    const bool host = world_sync::Provides(*_session);
     char buf[400];
     if (host)
         std::snprintf(buf, sizeof buf, "%s (published %zu; states %u, infos %u, leaves %u; guest hits %u, deaths %u)",

@@ -1,3 +1,4 @@
+#include "game/world_provider.h"
 #include "game/car_look_sync.h"
 #include "game/latency.h"
 
@@ -208,7 +209,7 @@ void OnLookMsg(net::PlayerId from, net::ByteReader& r) {
         ++_rxBad;
         return;
     }
-    const bool host = _session && _session->IsHost();
+    const bool host = _session && world_sync::Provides(*_session);
     if (m.ref.kind == CarRef::kTraffic) {
         if (host) {
             // a guest asks for one of our traffic cars (we never take a traffic look: we have the cars)
@@ -216,7 +217,7 @@ void OnLookMsg(net::PlayerId from, net::ByteReader& r) {
             const uint32_t key = TrafficSync::HostKeyOf(static_cast<uint16_t>(m.ref.id));
             if (!key) return;
             m.ref = CarRef{CarRef::kHostTraffic, 0, key};
-        } else if (from != net::kHostPlayer || m.op != Message::kLook) {
+        } else if (from != world_sync::Source() || m.op != Message::kLook) {
             return;  // only the host has traffic
         }
     }
@@ -262,7 +263,6 @@ bool SendOne(Net& n) {
         case Net::Request:
             if (n.peer < 0 || n.peer == self) return false;
             ++_txReq;
-            if (n.peer == net::kHostPlayer) return _session->SendToHost(kMsgLook, b, net::Reliability::Reliable);
             return _session->SendTo(static_cast<net::PlayerId>(n.peer), kMsgLook, b, net::Reliability::Reliable);
     }
     return false;
@@ -478,6 +478,7 @@ void CarLookSync::Detach() {
     Shared& sh = S();
     std::lock_guard lock(sh.mu);
     sh.active = false;
+    sh.book.Clear();
     sh.out.clear();
     sh.status.clear();
 }
@@ -495,7 +496,7 @@ void CarLookSync::Tick(float) {
     {
         std::lock_guard lock(sh.mu);
         sh.active = _session->IsActive();
-        sh.isHost = _session->IsHost();
+        sh.isHost = world_sync::Provides(*_session);
         sh.localId = static_cast<int>(_session->LocalId());
         out.swap(sh.out);
     }

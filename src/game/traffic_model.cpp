@@ -278,9 +278,10 @@ bool ReadBump(net::ByteReader& r, BumpInfo& out) {
 }
 
 // ---- who reads what (host authority) ------------------------------------------------------------------------------
-Inbound Route(uint16_t id, bool weHost, net::PlayerId from) {
+Inbound Route(uint16_t id, bool weHost, net::PlayerId from, net::PlayerId provider) {
+    if (provider >= net::kMaxPlayers || (provider && from == net::kHostPlayer)) return Inbound::Ignore;
     if (id >= kRetiredFirst && id <= kRetiredLast) return Inbound::Ignore;  // retired: never read
-    const bool fromHost = from == net::kHostPlayer;
+    const bool fromHost = from == provider;
     if (!weHost && fromHost) {  // a guest: the host's cars
         if (id == kMsgSpawn) return Inbound::Spawn;
         if (id == kMsgDespawn) return Inbound::Despawn;

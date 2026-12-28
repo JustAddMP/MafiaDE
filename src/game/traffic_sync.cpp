@@ -1,3 +1,4 @@
+#include "game/world_provider.h"
 #include "game/traffic_sync.h"
 #include "game/latency.h"
 
@@ -105,7 +106,7 @@ void Append(Shared& sh, const std::string& line) {
 // (a guest's own traffic, guest -> guest) are not registered at all.
 bool Accept(uint16_t id, net::PlayerId from, Inbound want) {
     if (!_session) return false;
-    if (Route(id, _session->IsHost(), from) == want) return true;
+    if (Route(id, world_sync::Provides(*_session), from, world_sync::Source()) == want) return true;
     if (++_rxIgnored <= 10 || _rxIgnored % 500 == 0)
         MC_LOG_INFO("traffic: message 0x%04x from player %u ignored (the host's game owns all traffic; #%u)", id,
                     static_cast<unsigned>(from), _rxIgnored);
@@ -357,7 +358,7 @@ void MainTick(lua_State* L, float dt) {
             std::vector<GuestCmd> list;
             std::vector<GuestBump> bumps;
             // the host's pause (PeerPaused, game/peer_pause.h): his cars' copies are held, no knocks reported
-            const bool paused = peer_pause::Remote(net::kHostPlayer, now) == peer_pause::Quiet::Paused;
+            const bool paused = peer_pause::Remote(world_sync::Source(), now) == peer_pause::Quiet::Paused;
             if (paused != sh.recv.HostPaused()) {
                 const uint32_t quiet0 = sh.recv.Stats().quietBumps;
                 sh.recv.SetHostPaused(paused, now);
@@ -378,10 +379,10 @@ void MainTick(lua_State* L, float dt) {
             for (const auto& c : list) {
                 if (c.type == GuestCmd::Type::Remove) sh.reports.erase(c.key);
                 if (c.type == GuestCmd::Type::Add)
-                    vis::Event(vis::Kind::Traffic, c.key, "show", "rx", net::kHostPlayer, "p=%.1f,%.1f,%.1f",
+                    vis::Event(vis::Kind::Traffic, c.key, "show", "rx", world_sync::Source(), "p=%.1f,%.1f,%.1f",
                                c.target.pos.x, c.target.pos.y, c.target.pos.z);
                 else if (c.type == GuestCmd::Type::Remove)
-                    vis::Event(vis::Kind::Traffic, c.key, "hide", "rx", net::kHostPlayer, "grace=%d", c.grace ? 1 : 0);
+                    vis::Event(vis::Kind::Traffic, c.key, "hide", "rx", world_sync::Source(), "grace=%d", c.grace ? 1 : 0);
             }
             for (const auto& b : bumps) {
                 if (sh.outBumps.size() < 64) sh.outBumps.push_back(b);
@@ -475,12 +476,12 @@ void MainTick(lua_State* L, float dt) {
                 const auto id = static_cast<uint32_t>(std::strtoul(line.c_str() + 3, nullptr, 10));
                 sh.recv.Release(id);
                 sh.reports.erase(id);
-                vis::Event(vis::Kind::Traffic, id, "taken", "rx", net::kHostPlayer);
+                vis::Event(vis::Kind::Traffic, id, "taken", "rx", world_sync::Source());
             } else if (shows && line.rfind("TG ", 0) == 0) {  // our copy is gone (the game removed it)
                 const auto id = static_cast<uint32_t>(std::strtoul(line.c_str() + 3, nullptr, 10));
                 sh.recv.Gone(id);
                 sh.reports.erase(id);
-                vis::Event(vis::Kind::Traffic, id, "lost", "rx", net::kHostPlayer);
+                vis::Event(vis::Kind::Traffic, id, "lost", "rx", world_sync::Source());
             } else if (line.rfind("ST ", 0) == 0) {
                 sh.status = line.substr(3);
             }
@@ -547,7 +548,7 @@ void AuthSend(double now) {
             }
         }
         for (const auto& [id, v] : sh.views)
-            if (id != me && _session->FindPlayer(static_cast<net::PlayerId>(id))) _auth->SetView(id, v.first, v.second);
+            if (id != me && world_sync::RealPlayer(static_cast<net::PlayerId>(id)) && _session->FindPlayer(static_cast<net::PlayerId>(id))) _auth->SetView(id, v.first, v.second);
     }
     const auto ms = static_cast<uint32_t>(static_cast<uint64_t>(now * 1000.0));
     _auth->Tick(now, ms, out);
@@ -663,6 +664,7 @@ void TrafficSync::Detach() {
     std::lock_guard lock(sh.mu);
     sh.active = false;
     sh.inCmds.clear();
+    sh.recv.Clear();
     sh.cars.clear();
     sh.carsFresh = false;
     sh.views.clear();
@@ -682,10 +684,10 @@ void TrafficSync::Tick(float dt) {
     if (!_session) return;
     Shared& sh = S();
     std::vector<GuestBump> bumps;
-    const bool isHost = _session->IsHost();
+    const bool isHost = world_sync::Provides(*_session);
     {
         std::lock_guard lock(sh.mu);
-        sh.active = _session->IsActive();
+        sh.active = world_sync::Active(*_session);
         sh.isHost = isHost;
         sh.me = _session->LocalId();
         bumps.swap(sh.outBumps);
@@ -699,12 +701,12 @@ void TrafficSync::Tick(float dt) {
         delete _auth;
         _auth = nullptr;
     }
-    if (!_session->IsActive()) return;
+    if (!world_sync::Active(*_session)) return;
     if (!isHost) {
         // a guest: his copies' knocks go to the host (who owns every car)
         for (const auto& b : bumps) {
             const BumpInfo bi{static_cast<uint16_t>(b.key), b.error, b.copySpeed, b.targetSpeed};
-            if (_session->SendToHost(kMsgBump, PackBump(bi), net::Reliability::Reliable)) ++_bumpsSent;
+            if (world_sync::Send(*_session, kMsgBump, PackBump(bi), net::Reliability::Reliable)) ++_bumpsSent;
         }
         return;
     }
@@ -714,18 +716,18 @@ void TrafficSync::Tick(float dt) {
     AuthSend(Now());
 }
 
-uint16_t TrafficSync::NetOfKey(uint32_t key) { return _auth && _session && _session->IsHost() ? _auth->NetOf(key) : 0; }
+uint16_t TrafficSync::NetOfKey(uint32_t key) { return _auth && _session && world_sync::Provides(*_session) ? _auth->NetOf(key) : 0; }
 
-uint16_t TrafficSync::HostNetOf(uint32_t key) { return _auth && _session && _session->IsHost() ? _auth->NetOf(key) : 0; }
+uint16_t TrafficSync::HostNetOf(uint32_t key) { return _auth && _session && world_sync::Provides(*_session) ? _auth->NetOf(key) : 0; }
 
-uint32_t TrafficSync::HostKeyOf(uint16_t net) { return _auth && _session && _session->IsHost() ? _auth->KeyOf(net) : 0; }
+uint32_t TrafficSync::HostKeyOf(uint16_t net) { return _auth && _session && world_sync::Provides(*_session) ? _auth->KeyOf(net) : 0; }
 
 void TrafficSync::GetStatus(std::vector<render::OverlayLine>& out) {
-    if (!_session || !_session->IsActive()) return;
+    if (!_session || !world_sync::Active(*_session)) return;
     char buf[320];
     Shared& sh = S();
     std::lock_guard lock(sh.mu);
-    if (_session->IsHost()) {
+    if (world_sync::Provides(*_session)) {
         std::snprintf(buf, sizeof buf, "%s, bumps reported %llu%s%s",
                       _authStatus.empty() ? "Traffic: host authority, -" : _authStatus.c_str(),
                       static_cast<unsigned long long>(_bumpsRecv), sh.status.empty() ? "" : " | ", sh.status.c_str());

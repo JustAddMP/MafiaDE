@@ -1,3 +1,4 @@
+#include "game/world_provider.h"
 #include "game/player_sync.h"
 #include "game/player_state.h"
 #include "game/server_rules.h"
@@ -1661,7 +1662,8 @@ void MainTick(lua_State* L, float dt) {
         sh.removed.clear();
         if (active) {
             const double now = Now();
-            cmds += "L " + std::to_string(sh.localId) + (sh.isHost ? " 1" : " 0") + (FriendlyFire() ? " 1\n" : " 0\n");
+            cmds += "L " + std::to_string(sh.localId) + (sh.isHost ? " 1" : " 0") + (FriendlyFire() ? " 1 " : " 0 ") +
+                    std::to_string(world_sync::Source()) + " " + std::to_string(world_sync::revision.load()) + "\n";
             cmds += "M " + characters::Resolve(LocalModelSetting(), sh.localId) + "\n";
             // last field: the game-sectors guard is in, so every game's puppets may get the friend brain, which keeps
             // them in car seats (player_sync.lua M.Seat / M.Ally)

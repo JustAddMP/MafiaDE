@@ -1,3 +1,4 @@
+#include "game/world_provider.h"
 #include "game/explosion_sync.h"
 #include "game/latency.h"
 
@@ -128,7 +129,7 @@ void OnCarExploded(net::PlayerId from, net::ByteReader& r) {
         ++_dropped;
         return;
     }
-    if (c.what == CarWhat::Traffic && from != net::kHostPlayer) {  // only the host's traffic is shared
+    if (c.what == CarWhat::Traffic && from != world_sync::Source()) {  // only the host's traffic is shared
         ++_dropped;
         return;
     }
@@ -499,7 +500,7 @@ void ExplosionSync::Tick(float) {
     {
         std::lock_guard lock(sh.mu);
         sh.active = _session->IsActive();
-        sh.isHost = _session->IsHost();
+        sh.isHost = world_sync::Provides(*_session);
         sh.localId = _session->LocalId();
         out.swap(sh.outExplosions);
         cars.swap(sh.outCars);
@@ -515,7 +516,7 @@ void ExplosionSync::Tick(float) {
     }
     for (auto& [c, ent] : cars) {
         if (c.what == CarWhat::Traffic) {
-            if (!_session->IsHost()) continue;
+            if (!world_sync::Provides(*_session)) continue;
             const uint16_t net = TrafficSync::NetOfKey(ent);
             if (net == 0) {  // a car of ours nobody else has a copy of
                 if (++_carsUnshared <= 20) MC_LOG_INFO("boom: our car %u blew up; it is not shared traffic", ent);

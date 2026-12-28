@@ -1,3 +1,4 @@
+#include "game/world_provider.h"
 #include "game/car_damage_sync.h"
 #include "game/latency.h"
 
@@ -394,7 +395,7 @@ void Log(const std::string& s) {
 // the host's traffic: on the wire by net id, in the host's own book by his entity id
 bool InboundRef(CarRef& ref) {
     if (ref.kind != CarRef::kTraffic) return true;
-    if (!_session || !_session->IsHost()) return true;
+    if (!_session || !world_sync::Provides(*_session)) return true;
     const uint32_t key = TrafficSync::HostKeyOf(static_cast<uint16_t>(ref.id));
     if (!key) return false;
     ref = CarRef{CarRef::kHostTraffic, 0, key};
@@ -409,7 +410,7 @@ void OnDamageMsg(net::PlayerId from, net::ByteReader& r) {
         ++_rxBad;
         return;
     }
-    if (u.ref.kind == CarRef::kTraffic && (!_session || _session->IsHost() || from != net::kHostPlayer)) return;
+    if (u.ref.kind == CarRef::kTraffic && (!_session || world_sync::Provides(*_session) || from != world_sync::Source())) return;
     ++_rxDamage;
     join::Mark(join::System::CarDamage, u.ref.Text());
     if (core::trace::IsOpen())
@@ -485,7 +486,6 @@ bool SendOne(Net& n) {
             _bytes += b.size();
             ++(n.kind == Net::Report ? _txReport : _txRequest);
             if (n.kind == Net::Request) join::Expect(join::System::CarDamage, n.ref.Text());
-            if (n.peer == net::kHostPlayer) return _session->SendToHost(id, b, net::Reliability::Reliable);
             return _session->SendTo(static_cast<net::PlayerId>(n.peer), id, b, net::Reliability::Reliable);
         }
     }
@@ -837,6 +837,7 @@ void CarDamageSync::Detach() {
     Shared& sh = S();
     std::lock_guard lock(sh.mu);
     sh.active = false;
+    sh.book.Clear();
     sh.out.clear();
     sh.status.clear();
 }
@@ -868,7 +869,7 @@ void CarDamageSync::Tick(float) {
         std::lock_guard lock(sh.mu);
         // reads are only worth doing with the layout confirmed; without it the module stays idle (logged at install)
         sh.active = _session->IsActive() && _g.read;
-        sh.isHost = _session->IsHost();
+        sh.isHost = world_sync::Provides(*_session);
         sh.localId = static_cast<int>(_session->LocalId());
         out.swap(sh.out);
     }

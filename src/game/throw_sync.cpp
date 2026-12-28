@@ -1,3 +1,4 @@
+#include "game/world_provider.h"
 #include "game/throw_sync.h"
 
 #include "core/log.h"
@@ -638,7 +639,7 @@ void ThrowSync::Tick(float) {
     {
         std::lock_guard lock(sh.mu);
         sh.active = _session->IsActive();
-        sh.isHost = _session->IsHost();
+        sh.isHost = world_sync::Provides(*_session);
         sh.localId = _session->LocalId();
         out.swap(sh.outbox);
     }

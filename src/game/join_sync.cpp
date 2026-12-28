@@ -1,3 +1,4 @@
+#include "game/world_provider.h"
 #include "game/join_sync.h"
 
 #include "core/log.h"
@@ -155,7 +156,7 @@ bool JoinSync::Settled() {
 
 void JoinSync::Tick(float) {
     if (!_session) return;
-    const bool active = _session->IsActive(), host = _session->IsHost();
+    const bool active = _session->IsActive() && !world_sync::Dedicated(), host = _session->IsHost();
     const double now = Now();
     const bool inWorld = !host && active && PlayerSync::InWorld();  // before our lock (PlayerSync takes its own)
     Shared& sh = S();

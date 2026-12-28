@@ -1,3 +1,4 @@
+#include "game/world_provider.h"
 #include "game/ped_sync.h"
 
 #include "core/diag.h"
@@ -110,11 +111,11 @@ void Queue(Shared& sh, net::PlayerId to, uint16_t id, std::vector<uint8_t> body,
 // PedGone / PedDeath from the host and from nobody else (a 0.16 guest that still sends his own is ignored); only the
 // host takes PedKill (from a guest whose copy died by his hand).
 bool FromHost(net::PlayerId from) {
-    return _session && !_session->IsHost() && from == net::kHostPlayer && from != _session->LocalId();
+    return _session && !world_sync::Provides(*_session) && from == world_sync::Source() && from != _session->LocalId();
 }
 
 bool ToHostFromGuest(net::PlayerId from) {
-    return _session && _session->IsHost() && from != _session->LocalId() && from < net::kMaxPlayers;
+    return _session && world_sync::Provides(*_session) && from != _session->LocalId() && from < net::kMaxPlayers;
 }
 
 // ---- messages (render thread) ------------------------------------------------------------------------------------------
@@ -418,7 +419,7 @@ void TraceAdmits(const PeerOut& po, net::PlayerId me) {
 // The host's round: what each guest gets of our pedestrians (a guest shares none: docs/host-authority.md).
 void AuthorityRound(Shared& sh, double now) {
     if (sh.views.empty() || !sh.isHost) return;
-    sh.auth->SetPlayers(sh.views, net::kHostPlayer, static_cast<uint8_t>(sh.localId));
+    sh.auth->SetPlayers(sh.views, world_sync::Source(), static_cast<uint8_t>(sh.localId));
     if (sh.pedsFresh) {
         sh.auth->SetPeds(sh.peds, now);
         sh.pedsFresh = false;
@@ -674,6 +675,11 @@ void PedSync::Detach() {
     Shared& sh = S();
     std::lock_guard lock(sh.mu);
     sh.active = false;
+    sh.recv.Clear();
+    sh.auth = std::make_unique<PedAuthority>();
+    sh.views.clear();
+    sh.peds.clear();
+    sh.pedsFresh = false;
     sh.inCmds.clear();
     sh.out.clear();
     sh.status.clear();
@@ -693,14 +699,15 @@ void PedSync::Tick(float) {
     std::vector<OutMsg> out;
     {
         std::lock_guard lock(sh.mu);
-        sh.active = _session->IsActive();
-        sh.isHost = _session->IsHost();
+        sh.active = world_sync::Active(*_session);
+        sh.isHost = world_sync::Provides(*_session);
         sh.localId = _session->LocalId();
         sh.players.clear();
-        for (const auto& p : _session->Players()) sh.players.push_back(p.id);
+        for (const auto& p : _session->Players())
+            if (world_sync::RealPlayer(p.id)) sh.players.push_back(p.id);
         out.swap(sh.out);
     }
-    if (!_session->IsActive()) return;
+    if (!world_sync::Active(*_session)) return;
     for (const OutMsg& m : out) {
         if (m.to == _session->LocalId() || !_session->FindPlayer(m.to)) continue;
         _session->SendTo(m.to, m.id, m.body, m.reliable ? net::Reliability::Reliable : net::Reliability::Unreliable);
@@ -708,7 +715,7 @@ void PedSync::Tick(float) {
 }
 
 void PedSync::GetStatus(std::vector<render::OverlayLine>& out) {
-    if (!_session || !_session->IsActive()) return;
+    if (!_session || !world_sync::Active(*_session)) return;
     Shared& sh = S();
     std::lock_guard lock(sh.mu);
     const ReceiverStats& st = sh.recv.Stats();

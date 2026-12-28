@@ -2221,7 +2221,7 @@ M.SeatHolder = seatHolder
 
 -- Does this game switch puppets to the friend brain (keeps them in car seats; the host's enemies then target them)?
 function M.WantsBrain()
-  return M.brainOk or (M.isHost and M.allyOn) or false
+  return M.brainOk or (M.worldHost and M.allyOn) or false
 end
 
 -- The puppet's friend brain switch (M.Ally) is still to come on this game (map markers: an icon on the puppet would
@@ -3325,7 +3325,7 @@ function M.Ally(pp, so)
   if good then pp.brainT = M.now end  -- M.Seat lets it settle before seating
   log(string.format("puppet %s: friend brain %s (AI type %s -> %s%s): it keeps its car seats, enemies target it%s",
     pp.id, good and "set" or "FAILED", before, tostring(so:GetAIType()), good and "" or (", " .. tostring(err)),
-    (M.isHost and not M.allyOn) and " (their hits are not sent: enemies_target_guests = 0)" or ""))
+    (M.worldHost and not M.allyOn) and " (their hits are not sent: enemies_target_guests = 0)" or ""))
   return good
 end
 
@@ -4033,7 +4033,7 @@ function M.BodyKey(body)
   local good, g = pcall(body.GetGUID, body)
   local id = good and tonumber(tostring(g):match("(%d+)%s*$"))
   if not id then return 0 end
-  if M.isHost then return id end
+  if M.worldHost then return id end
   local N = M.Npc
   return (N and N.byLocal and tonumber(N.byLocal[id])) or 0
 end
@@ -4043,7 +4043,7 @@ function M.BodyByKey(key)
   local N = M.Npc
   if not N or not key or key == 0 then return nil end
   local id = key
-  if not M.isHost then
+  if not M.worldHost then
     local s = N.host and N.host[key]
     id = s and s.loc
   end
@@ -6061,6 +6061,9 @@ function M.Update(dt, cmds)
       M.localId = f[2] or M.localId
       active, host = true, f[3] == "1"
       M.friendlyFire = f[4] ~= "0"
+      -- Story, saves and downing follow the session role. Ambient simulation has an independent owner.
+      M.worldProvider, M.worldRevision = f[5] or "0", f[6] or "0"
+      M.worldHost = M.worldProvider == M.localId
     elseif op == "SC" then
       correction = f
     elseif op == "SD" then

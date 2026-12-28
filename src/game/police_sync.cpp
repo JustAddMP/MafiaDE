@@ -1,3 +1,4 @@
+#include "game/world_provider.h"
 #include "game/police_sync.h"
 #include "game/latency.h"
 
@@ -134,7 +135,7 @@ void OnEvent(net::PlayerId from, net::ByteReader& r) {
 }
 
 void OnChase(net::PlayerId from, net::ByteReader& r) {
-    if (from != net::kHostPlayer || (_session && _session->IsHost())) return;
+    if (from != world_sync::Source() || (_session && world_sync::Provides(*_session))) return;
     Chase c;
     if (!ReadChase(r, c)) return;
     Shared& sh = S();
@@ -381,7 +382,17 @@ void PoliceSync::Detach() {
     _session = nullptr;
     Shared& sh = S();
     std::lock_guard lock(sh.mu);
-    sh.active = false;  // MainTick sees the end (releases a held level, forgets the others)
+    sh.active = false;
+    // A role change can detach and reattach in the same render frame. Release held wanted levels once.
+    std::vector<GuestCmd> release;
+    sh.guest.Reset(release);
+    AppendGuestCmds(_pendingLua, release);
+    sh.host.Clear();
+    sh.remote.clear();
+    sh.sender.Reset();
+    sh.outStates.clear();
+    sh.outEvents.clear();
+    sh.outChases.clear();
     sh.status.clear();
 }
 
@@ -401,15 +412,15 @@ void PoliceSync::Tick(float) {
     {
         std::lock_guard lock(sh.mu);
         const bool was = sh.active;
-        sh.active = _session->IsActive();
-        sh.isHost = _session->IsHost();
+        sh.active = world_sync::Active(*_session);
+        sh.isHost = world_sync::Provides(*_session);
         sh.localId = _session->LocalId();
         if (sh.active && !was) sh.sender.Reset();  // a new session (or back after a reconnect): send ours at once
         states.swap(sh.outStates);
         events.swap(sh.outEvents);
         chases.swap(sh.outChases);
     }
-    if (!_session->IsActive()) return;
+    if (!world_sync::Active(*_session)) return;
     uint32_t ns = 0, ne = 0, nc = 0;
     for (const OutState& o : states) {
         net::ByteWriter w;
@@ -445,7 +456,7 @@ void PoliceSync::Tick(float) {
 }
 
 void PoliceSync::GetStatus(std::vector<render::OverlayLine>& out) {
-    if (!_session || !_session->IsActive()) return;
+    if (!_session || !world_sync::Active(*_session)) return;
     Shared& sh = S();
     std::lock_guard lock(sh.mu);
     const double now = Now();

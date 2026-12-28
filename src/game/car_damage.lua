@@ -230,7 +230,7 @@ function D.Round(ev)
       for net, c in pairs(T.copies or {}) do
         if c.st == "ready" and valid(c.ent) then
           keepOff(c.ent, entId(c.ent))  -- the host's traffic car: only the host's game blows it up for real
-          line(ev, "t" .. net, c.ent, "C", "0", quietOf(c.rv))
+          line(ev, "t" .. net, c.ent, "C", M.worldProvider or "0", quietOf(c.rv))
           n, copies = n + 1, copies + 1
         end
       end

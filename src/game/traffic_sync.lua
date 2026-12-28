@@ -744,6 +744,13 @@ function T.Update(dt, cmds)
     T.copies, T.list = {}, {}
     T.scanT = -10
   end
+  if T.providerRevision ~= M.worldRevision then
+    T.providerRevision = M.worldRevision
+    if p and next(T.copies) then T.DropAll("the world provider changed", p) end
+    -- Old TG notifications must not remove a new provider's car with the same net id.
+    T.ev, T.list, T.copies, T.scanT, T.sendT = {}, {}, {}, -10, -10
+    ev = T.ev
+  end
   local adds, drives, removes = {}, {}, {}
   for line in string.gmatch(cmds, "[^\n]+") do
     local f = {}

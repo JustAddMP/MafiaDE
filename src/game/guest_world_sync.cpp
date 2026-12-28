@@ -1,3 +1,4 @@
+#include "game/world_provider.h"
 #include "game/guest_world_sync.h"
 
 #include "core/config.h"
@@ -414,12 +415,12 @@ void GuestWorldSync::Tick(float) {
     Shared& sh = S();
     std::lock_guard lock(sh.mu);
     // a guest's reconnect keeps his world off (a short drop must not fill the streets with his own traffic)
-    sh.active = _session->IsActive() || _session->IsReconnecting();
-    sh.isHost = _session->IsHost();
+    sh.active = world_sync::Active(*_session) || _session->IsReconnecting();
+    sh.isHost = world_sync::Provides(*_session);
 }
 
 void GuestWorldSync::GetStatus(std::vector<render::OverlayLine>& out) {
-    if (!_session || !_session->IsActive() || _session->IsHost()) return;
+    if (!_session || !world_sync::Active(*_session) || world_sync::Provides(*_session)) return;
     Shared& sh = S();
     std::lock_guard lock(sh.mu);
     if (sh.status.empty()) return;

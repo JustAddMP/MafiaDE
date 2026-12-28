@@ -542,7 +542,7 @@ end
 -- on guests' puppets; on guests our hits on replicas of host NPCs.
 function N.OnDamage(m, receiverId)
   local enemyId = tonumber(tostring(m:GetEnemyGUID()):match("(%d+)%s*$"))
-  if M.isHost then
+  if M.worldHost then
     local enemy = enemyId
     if enemy and N.ents[enemy] then  -- one of our NPCs hit a guest's puppet: the guest takes the hit on his game
       for id, pp in pairs(M.pup or {}) do
@@ -602,7 +602,7 @@ end
 -- replica (a paired NPC driven here, a hidden one, a copy) never fights here, its authority's hits always count.
 function N.FightsUs(key, from)
   if N.isHost then return false end
-  if from and tostring(from) ~= "0" then return false end  -- (NPCs come from the host only)
+  if from and tostring(from) ~= (M.worldProvider or "0") then return false end  -- (NPCs come from the host only)
   local s = key and N.host[key]
   local id = s and (s.loc or s.hid)
   local role = id and 1 or 0
@@ -1523,6 +1523,13 @@ function N.FireFlush()
 end
 
 function N.Update(dt, cmds)
+  if N.providerRevision ~= M.worldRevision then
+    N.providerRevision = M.worldRevision
+    if next(N.copies) then N.DropAllCopies("the world provider changed") end
+    if next(N.held) then pcall(N.ReleaseHeld, "the world provider changed") end
+    N.host, N.byLocal, N.sent, N.replays, N.lethal, N.hitq = {}, {}, {}, {}, {}, {}
+    N.cmd, N.fireq, N.shots, N.scanT = {}, {}, {}, -10
+  end
   pcall(N.FireFlush)
   local ev = N.hitq
   N.hitq = {}
