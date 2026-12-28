@@ -1,7 +1,7 @@
-MafiaServer 0.18.0 - Free Ride pre-release
+MafiaServer 0.19.0 - Free Ride pre-release
 
 The server runs on 64-bit Windows without a game installation. It accepts up
-to three matching MafiaCoop 0.18.0 clients. Offline checks passed. Gameplay
+to seven matching MafiaCoop 0.19.0 clients. Offline checks passed. Gameplay
 has not been tested in the game. Back up saves before testing any client.
 
 Start the server from PowerShell in this folder.
@@ -13,7 +13,9 @@ trusted network. Do not expose this preview to the public Internet. Add
 --pvp to permit player damage. Press Ctrl+C to stop the direct executable.
 
 In MafiaCoop, join by IP over UDP and choose JOIN GAME for Free Ride.
-Story, mission AI and shared ambient simulation require a regular game host.
+The browser uses UDP 27962. The server runs the clock and chooses one
+ready player to simulate traffic, police and pedestrians. Ambient state
+rebuilds after a handover. Story co-op still needs a regular game host.
 For optional JavaScript and TypeScript plugins, see the setup guide.
 
-https://github.com/JustAddMP/MafiaDE/tree/v0.18.0/standalone
+https://github.com/JustAddMP/MafiaDE/tree/main/standalone

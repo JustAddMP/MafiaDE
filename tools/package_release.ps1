@@ -8,6 +8,10 @@ $release = Join-Path $root 'out\release'
 if (!(Select-String -SimpleMatch -Quiet -LiteralPath "$root\src\game\game_info.cpp" -Pattern ".modVersion = ""$Version""")) {
     throw 'Game descriptor version mismatch'
 }
+foreach ($document in 'release-readme.txt','server-readme.txt') {
+    $header = Get-Content -LiteralPath (Join-Path $PSScriptRoot $document) -TotalCount 1
+    if (!$header.Contains($Version)) { throw "Version mismatch in $document" }
+}
 $packages = [ordered]@{
     "MafiaCoop-$Version" = [ordered]@{
         'MafiaCoop.exe' = 'out\MafiaCoop.exe'
