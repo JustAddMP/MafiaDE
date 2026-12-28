@@ -72,6 +72,12 @@ if errorlevel 1 ( echo [build] ERROR: linking proxy_test.exe failed & goto :fail
 rem the game-free parts of src\game the tests link (only what a test uses is pulled in)
 lib /NOLOGO /OUT:"%OBJ%\game_logic.lib" "%OBJ%\game\characters.obj" "%OBJ%\game\server_rules.obj" "%OBJ%\game\car_swap.obj" "%OBJ%\game\npc_hold.obj" "%OBJ%\game\npc_replica.obj" "%OBJ%\game\ped_model.obj" "%OBJ%\game\traffic_model.obj" "%OBJ%\game\fail_flow.obj" "%OBJ%\game\map_markers.obj" "%OBJ%\game\world_items.obj" "%OBJ%\game\traversal.obj" "%OBJ%\game\door_model.obj" "%OBJ%\game\police_model.obj" "%OBJ%\game\explosion_model.obj" "%OBJ%\game\car_damage.obj" "%OBJ%\game\car_look.obj" "%OBJ%\game\seats.obj" "%OBJ%\game\latency.obj" "%OBJ%\game\throw_model.obj" "%OBJ%\game\save_paths.obj" "%OBJ%\game\peer_pause.obj" "%OBJ%\game\pvp_hit.obj" "%OBJ%\game\water.obj" "%OBJ%\game\puppet_guard.obj" "%OBJ%\game\player_motion.obj" "%OBJ%\game\parked_cars.obj" "%OBJ%\game\guest_world.obj" "%OBJ%\game\leash.obj" "%OBJ%\game\vis.obj"
 if errorlevel 1 ( echo [build] ERROR: game_logic.lib failed & goto :fail )
+rem ---- native Free Ride server: depends on game-free rules and Core only ----
+echo [build] MafiaServer.exe
+cl %CXXFLAGS% /Fd"%OBJ%\tests\server.pdb" /Fo"%OBJ%\tests\server.obj" "%ROOT%\standalone\server.cpp" || goto :fail
+link %MC_LDFLAGS% /SUBSYSTEM:CONSOLE /OUT:"%OUT%\MafiaServer.exe" /PDB:"%OUT%\MafiaServer.pdb" ^
+  "%OBJ%\tests\server.obj" "%OBJ%\game_logic.lib" %INFO% "%CB%\mc_core.lib" %MC_SYSLIBS% || goto :fail
+
 rem ---- our unit tests: every tests\*.cpp is one console exe (game-layer logic that needs no game) ----------------
 for %%f in ("%ROOT%\tests\*.cpp") do (
   echo [build] %%~nf.exe
