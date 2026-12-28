@@ -365,8 +365,18 @@ class SeatAdapter(unittest.TestCase):
         M.ServerCorrection(p,snap)
         assert(p.pos.x == 15)
         p.car=nil
+        M.Mission={activationWorld=1,activationAt=9}
+        M.ServerCorrection(p,snap)
+        assert(p.pos.x==15)
+        M.ServerCorrection(p,{"SC","2","70"})
+        assert(p.health==70)
+        M.now=10.5
         M.ServerCorrection(p,snap)
         assert(p.pos.x==1 and p.pos.z==3)
+        M.Mission={activationWorld=0,activationAt=10.5}
+        p.pos=V(15,0,0)
+        M.ServerCorrection(p,snap)
+        assert(p.pos.x==1)
         p.pos=V(35,0,0)
         M.ServerCorrection(p,snap)
         assert(p.pos.x==35)

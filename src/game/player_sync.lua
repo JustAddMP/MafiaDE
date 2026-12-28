@@ -5950,6 +5950,10 @@ function M.ServerCorrection(p, f)
       if M.undoTo then M.undoTo = math.min(M.undoTo, p.health) end
     end
   elseif kind == 1 and not M.my and not p:GetOwner() then
+    local ms = M.Mission
+    if ms and ms.activationWorld == M.inWorldAt and ms.activationAt and M.now - ms.activationAt < 1.5 then
+      return
+    end
     local q = p:GetPos()
     local dx, dy, dz = q.x - tonumber(f[7]), q.y - tonumber(f[8]), q.z - tonumber(f[9])
     if dx * dx + dy * dy + dz * dz <= 16 then
