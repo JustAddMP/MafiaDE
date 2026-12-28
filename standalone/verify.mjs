@@ -1,12 +1,12 @@
 // Run after build.cmd with sibling server and sdk checkouts.
-import { spawn } from 'node:child_process'
+import { spawn, spawnSync } from 'node:child_process'
 import { createInterface } from 'node:readline'
 import { once } from 'node:events'
 import { fileURLToPath } from 'node:url'
 import assert from 'node:assert/strict'
 
 import { createSocket } from 'node:dgram'
-import { mkdtempSync, writeFileSync, unlinkSync, rmdirSync } from 'node:fs'
+import { mkdtempSync, writeFileSync, readFileSync, unlinkSync, rmdirSync } from 'node:fs'
 import { join } from 'node:path'
 import { tmpdir } from 'node:os'
 
@@ -18,12 +18,77 @@ const directory = process.argv[2] ?? 'out'
 const climate = join(temp, 'world')
 writeFileSync(climate, '17 0 _default_game_rainy')
 const routes = join(temp, 'routes')
-writeFileSync(routes, 'car 8 taxi 0 10 0 200 10 0 200 50 0\nped 2 - 0 20 0 200 20 0 200 60 0\n')
+const paths = 'car 8 taxi 0 10 0 2000 10 0 2000 50 0\nped 2 - 0 20 0 2000 20 0 2000 60 0\n'
+writeFileSync(routes, paths)
 const database = join(temp, 'probe.sqlite')
-async function run(pass) {
-  const env = { ...process.env, JUSTADDMP_ACCOUNTS: accounts, JUSTADDMP_WORLD: climate }
-  delete env.JUSTADDMP_ROUTES
-  if (pass === 3) env.JUSTADDMP_ROUTES = routes
+const state = join(temp, 'world.state')
+const movingClock = '17 1 _default_game_rainy'
+
+function environment(persist) {
+  // Windows treats environment names case-insensitively. Do not read or
+  // overwrite a real server's checkpoint when invoking this probe.
+  const fixtures = new Set(['JUSTADDMP_STATE', 'JUSTADDMP_ROUTES', 'JUSTADDMP_ACCOUNTS', 'JUSTADDMP_WORLD'])
+  const env = Object.fromEntries(Object.entries(process.env).filter(([key]) => !fixtures.has(key.toUpperCase())))
+  Object.assign(env, { JUSTADDMP_ACCOUNTS: accounts, JUSTADDMP_WORLD: climate })
+  if (persist) Object.assign(env, { JUSTADDMP_ROUTES: routes, JUSTADDMP_STATE: state })
+  return env
+}
+
+function mustReject() {
+  const result = spawnSync(directory + '/MafiaServer.exe', ['--port', '0'], {
+    cwd, env: environment(true), windowsHide: true, encoding: 'utf8', input: 'stop\n', timeout: 5000
+  })
+  assert.ifError(result.error)
+  assert.ok(result.status > 0, 'unexpectedly accepted conflicting or invalid state')
+  assert.equal(result.stdout.trim(), '', 'announced readiness before validating state')
+  assert.match(result.stderr, /JUSTADDMP_STATE/)
+}
+
+function savedHour() {
+  const lines = readFileSync(state, 'utf8').split('\n')
+  assert.match(lines[0], /^JAMP-WORLD 1 /)
+  const hour = Number(lines[1])
+  assert.ok(hour > 17 && hour < 18, 'shutdown must save the advanced clock')
+  return hour
+}
+
+// Exercise payload validation independently of accidental corruption.
+function withBody(checkpoint, change) {
+  const split = checkpoint.indexOf(10)
+  const prefix = checkpoint.subarray(0, split).toString().replace(/[0-9]+$/, '')
+  const body = Buffer.from(change(checkpoint.subarray(split + 1).toString()))
+  let sum = 14695981039346656037n
+  for (const byte of body) sum = BigInt.asUintN(64, (sum ^ BigInt(byte)) * 1099511628211n)
+  return Buffer.concat([Buffer.from(prefix + sum + '\n'), body])
+}
+
+function checkRejections() {
+  const checkpoint = readFileSync(state)
+  // Valid but different inputs must not silently apply old state or start over.
+  for (const [file, content, changed] of [
+    [routes, paths, paths.replace('car 8', 'car 9')],
+    [climate, movingClock, movingClock.replace('17 1', '18 1')]
+  ]) {
+    writeFileSync(file, changed)
+    mustReject()
+    assert.deepEqual(readFileSync(state), checkpoint)
+    writeFileSync(file, content)
+  }
+  for (const bad of [
+    Buffer.alloc(0), checkpoint.subarray(0, -5), Buffer.alloc(65537),
+    withBody(checkpoint, body => body.replace(/^[^\n]+/, '24')),
+    withBody(checkpoint, body => body + '\ntrailing data'),
+    withBody(checkpoint, body => body.slice(0, body.indexOf('\n') + 1))
+  ]) {
+    writeFileSync(state, bad)
+    mustReject()
+    assert.deepEqual(readFileSync(state), bad)
+  }
+  writeFileSync(state, checkpoint)
+}
+
+async function run(pass, priorHour) {
+  const env = environment(pass >= 3)
   const host = spawn(process.execPath, [
     '../server/server.mjs', '--native', directory + '/MafiaServer.exe', '--game', 'mafia-de',
     '--port', '0', '--sdk', '../sdk/src/index.mjs', '--resource', 'standalone/probe-plugin.mjs',
@@ -36,6 +101,7 @@ async function run(pass) {
     const [ready] = await Promise.race([once(output, 'line'), closed.then(() => [null])])
     const { port } = JSON.parse(ready)
     assert.ok(port)
+    if (pass === 3) mustReject() // a second writer must fail while the first is running
     const socket = createSocket('udp4')
     try {
       const reply = once(socket, 'message', { signal: AbortSignal.timeout(4000) })
@@ -46,7 +112,9 @@ async function run(pass) {
       assert.equal(info.game, 'mafia-de')
       assert.equal(info.capacity, 7)
     } finally { socket.close() }
-    const probe = spawn(directory + '/probe.exe', [String(port), String(pass)], {
+    const args = [String(port), String(pass)]
+    if (pass === 4) args.push(String(priorHour))
+    const probe = spawn(directory + '/probe.exe', args, {
       cwd, windowsHide: true, stdio: 'inherit', timeout: 22000
     })
     const [status] = await once(probe, 'close')
@@ -61,9 +129,15 @@ async function run(pass) {
 try {
   await run(1)
   await run(2)
+  writeFileSync(climate, movingClock)
   await run(3)
+  const hour = savedHour()
+  checkRejections()
+  await run(4, hour)
+  assert.ok(savedHour() > hour, 'the clock must continue across restarts')
+  console.log('PASS native clock and route restart, exclusive writer and invalid checkpoint handling')
 } finally {
-  for (const file of [accounts, climate, routes, database, database + '-wal', database + '-shm']) {
+  for (const file of [accounts, climate, routes, state, state + '.lock', database, database + '-wal', database + '-shm']) {
     try { unlinkSync(file) } catch (error) { if (error.code !== 'ENOENT') throw error }
   }
   rmdirSync(temp)
