@@ -1,3 +1,4 @@
+#include <windows.h>
 #include "net/dedicated.h"
 #include "game/player_state.h"
 #include <algorithm>
@@ -14,6 +15,21 @@ using Clock = std::chrono::steady_clock;
 using namespace std::chrono_literals;
 
 namespace {
+// A private high-resolution timer avoids measuring a long scheduler tick as
+// network delay. Leave the machine's global timer resolution alone.
+struct PollTimer {
+    HANDLE timer = CreateWaitableTimerExW(nullptr, nullptr, CREATE_WAITABLE_TIMER_HIGH_RESOLUTION,
+                                         TIMER_MODIFY_STATE | SYNCHRONIZE);
+    ~PollTimer() { if (timer) CloseHandle(timer); }
+    void Wait() const {
+        LARGE_INTEGER delay;
+        delay.QuadPart = -10000;
+        if (timer && SetWaitableTimer(timer, &delay, 0, nullptr, nullptr, FALSE))
+            WaitForSingleObject(timer, 20);
+        else std::this_thread::sleep_for(1ms);
+    }
+};
+
 int Decimal(std::string_view text, int maximum) {
     int n = 0;
     const auto end = text.data() + text.size();
@@ -35,13 +51,14 @@ bool LocalAddress(std::string_view address) {
     }
     if (parts[3] == 0 || parts[3] == 255) return false;
     return parts[0] == 10 || (parts[0] == 172 && parts[1] >= 16 && parts[1] <= 31) ||
-           (parts[0] == 192 && parts[1] == 168) || address == "1" &&
-           parts[0] == 127 && parts[1] == 0 && parts[2] == 0;
+           (parts[0] == 192 && parts[1] == 168) ||
+           (parts[0] == 127 && parts[1] == 0 && parts[2] == 0 && parts[3] == 1);
 }
 
 struct Observation {
     uint32_t last = 0;
     unsigned samples = 0;
+    bool ready = false;
     std::vector<float> ages;
 };
 
@@ -83,6 +100,7 @@ int main(int argc, char** argv) {
     lobby.Attach(peer);
     bool dedicated = false;
     bool invalid = false;
+    bool ready = false;
     std::array<Observation, kMaxPlayers> stats{};
     peer.On(0x0109, [&](PlayerId from, ByteReader& bytes) {
         dedicated = from == kHostPlayer && bytes.U8() == 1 && bytes.AtEnd();
@@ -99,12 +117,14 @@ int main(int argc, char** argv) {
         auto& remote = stats[from];
         if (stamp <= remote.last) return;
         remote.last = stamp;
+        remote.ready = state.mode == 1;
         ++remote.samples;
         const float age = peer.MessageAgeMs();
         if (age >= 0) remote.ages.push_back(age);
     });
     if (!peer.Join(std::string(argv[1]) + ":" + argv[2])) return Fail("Cannot open UDP connection");
     const auto start = Clock::now();
+    PollTimer timer;
     auto next = start;
     auto finish = Clock::time_point::max();
     uint32_t sent = 0;
@@ -120,7 +140,7 @@ int main(int argc, char** argv) {
             state.health = 100;
             state.pos[0] = static_cast<float>(peer.LocalId());
             state.pos[1] = std::sin(static_cast<float>(sent) * 0.05f);
-
+            state.mode = ready ? 1 : 0;
             ByteWriter sample;
             player_wire::Write(sample, state, ++sent);
             if (!peer.Broadcast(0x0100, sample.Span(), Reliability::Unreliable))
@@ -128,14 +148,27 @@ int main(int argc, char** argv) {
             peer.Flush();
             next = now + 33ms;
         }
-        int ready = 0;
-        for (const auto& remote : stats) if (remote.ages.size() >= 60) ++ready;
-        if (ready == total - 1 && finish == Clock::time_point::max() &&
-            peer.Players().size() == static_cast<size_t>(total + 1)) finish = now + 1500ms;
+        int sampled = 0, confirmed = 0;
+        for (const auto& remote : stats) {
+            if (remote.ages.size() >= 60) ++sampled;
+            if (remote.ready) ++confirmed;
+        }
+        // Signal completion via the walk bit in the probe's synthetic state.
+        // Keep transmitting until each remote peer has completed its own sample.
+        if (sampled == total - 1 && peer.Players().size() == static_cast<size_t>(total + 1)) ready = true;
+        if (ready && confirmed == total - 1 && finish == Clock::time_point::max()) finish = now + 1500ms;
         if (now >= finish) break;
-        std::this_thread::sleep_for(1ms);
+        timer.Wait();
     }
-    if (Clock::now() < finish) return Fail("Timed out awaiting dedicated lobby, synced clocks or 60 samples per remote guest");
+    if (Clock::now() < finish) {
+        std::fprintf(stderr, "dedicated=%d lobby=%d clock=%d guestsExpected=%d sent=%u\n",
+            int(dedicated), int(lobby.InGame()), int(peer.ClockSynced()), total, sent);
+        for (unsigned id = 1; id < stats.size(); ++id) {
+            const auto& s = stats[id];
+            if (s.samples) std::fprintf(stderr, "peer=%u timed=%zu ready=%d\n", id, s.ages.size(), int(s.ready));
+        }
+        return Fail("Timed out awaiting dedicated lobby, synced clocks or 60 samples per remote guest");
+    }
     const auto* host = peer.FindPlayer(kHostPlayer);
     PeerStats transport;
     if (!host || !udp.GetStats(host->peer, transport)) return Fail("Host transport stats unavailable");

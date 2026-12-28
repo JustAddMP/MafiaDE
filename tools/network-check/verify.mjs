@@ -30,9 +30,10 @@ async function round(count, impaired) {
     windowsHide: true, timeout: 25000, env: { ...env, JUSTADDMP_ACCOUNTS: path },
     stdio: ['pipe', 'pipe', 'inherit']
   })
-  const closed = once(host, 'close')
+  const closed = new Promise(resolve => host.once('close', resolve))
   const clients = []
   try {
+    await once(host, 'spawn')
     const lines = createInterface({ input: host.stdout })
     const [line] = await Promise.race([once(lines, 'line'), closed.then(() => [])])
     assert.ok(line, 'Native server exited before reporting readiness')
@@ -67,7 +68,7 @@ async function round(count, impaired) {
   } finally {
     for (const client of clients) if (client.exitCode === null) client.kill()
     if (host.stdin.writable) host.stdin.end('stop\n')
-    const [status] = await closed
+    const status = await closed
     unlinkSync(path)
     rmdirSync(registry)
     assert.equal(status, 0)
