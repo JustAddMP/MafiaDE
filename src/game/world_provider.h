@@ -8,6 +8,8 @@ namespace mc::game::world_sync {
 constexpr uint16_t kProvider = 0x010A;
 constexpr uint16_t kPresence = 0x010B;
 
+constexpr net::PlayerId kHeadless = 0xFD;  // dedicated slot zero, never a playable host
+
 struct Election {
     net::PlayerId id = net::kHostPlayer;
     uint32_t epoch = 0;
@@ -24,7 +26,7 @@ struct Election {
         const auto next = r.U8();
         const auto generation = r.U32();
         if (!r.Ok() || !r.AtEnd() || next == net::kHostPlayer ||
-            (next != net::kNoPlayer && next >= net::kMaxPlayers) ||
+            (next != kHeadless && next != net::kNoPlayer && next >= net::kMaxPlayers) ||
             (assigned && static_cast<int32_t>(generation - epoch) <= 0)) return false;
         id = next;
         epoch = generation;
@@ -36,8 +38,8 @@ struct Election {
 // Only the session thread changes roles. The script thread also reads the current source and reset counter.
 inline std::atomic<net::PlayerId> source{net::kHostPlayer};
 inline std::atomic<uint32_t> revision{0};
-inline net::PlayerId Source() { return source.load(); }
-inline bool Dedicated() { return Source() != net::kHostPlayer; }
+inline net::PlayerId Source() { const auto id = source.load(); return id == kHeadless ? net::kHostPlayer : id; }
+inline bool Dedicated() { return source.load() != net::kHostPlayer; }
 inline bool Ready() { return Source() < net::kMaxPlayers; }
 inline bool Active(const net::Session& s) { return s.IsActive() && Ready(); }
 inline bool Provides(const net::Session& s) { return Ready() && s.LocalId() == Source(); }

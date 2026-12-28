@@ -347,7 +347,7 @@ bool Rules::Allow(uint16_t msg, PlayerId from, PlayerId target, std::span<const 
     case 0x0400: return reliable && Hit(from, target, r, friendlyFire, now);
     // Guest reports and requests go only to the server. Existing handlers validate their game-specific bodies.
     case 0x0205: case 0x0207: case 0x0209:
-        return provider_ == kHostPlayer && !host && target == kHostPlayer && reliable;
+        return !dedicated_ && provider_ == kHostPlayer && !host && target == kHostPlayer && reliable;
     case 0x0223: case 0x0230: case 0x0233: case 0x0271:
     case 0x0284: case 0x0410: return provider_ < kMaxPlayers && from != provider_ && target == provider_ && reliable;
     case 0x010B: return !host && target == kHostPlayer && reliable && data.size() == 1 && data[0] <= 1;
@@ -357,7 +357,7 @@ bool Rules::Allow(uint16_t msg, PlayerId from, PlayerId target, std::span<const 
     case 0x0108: case 0x0109: return host && !all && reliable;
     // Mission, world, NPCs, traffic, doors, police, items and pedestrians originate on the host.
     case 0x0201: case 0x0202: case 0x0203: case 0x0206: case 0x0208:
-        return host && provider_ == kHostPlayer;
+        return !dedicated_ && host && provider_ == kHostPlayer;
     case 0x0200:
         if (dedicated_) return host && reliable;
         return from == provider_;

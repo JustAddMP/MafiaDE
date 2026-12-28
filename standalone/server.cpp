@@ -5,6 +5,9 @@
 #include "game/server_rules.h"
 #include "game/world_env.h"
 #include "game/characters.h"
+#include "game/world_provider.h"
+#include "game/police_model.h"
+#include "simulation.h"
 #include <charconv>
 #include <chrono>
 #include <iomanip>
@@ -52,7 +55,7 @@ struct Guest {
     uint32_t generation = 0;
     std::string name;
     int health = 100;
-    bool ready = false;
+    bool ready = false, spawned = false, wanted = false;
     double reported = 0, commandAt = 0, respawnAt = 0;
     std::string outfit, account;
 
@@ -103,11 +106,68 @@ struct Room {
     uint32_t epoch = 1;
     void Announce(PlayerId id) {
         ByteWriter w;
-        w.U8(provider);
+        w.U8(provider == kHostPlayer ? world_sync::kHeadless : provider);
         w.U32(epoch);
         session.SendTo(id, 0x010A, w.Span(), Reliability::Reliable);
     }
+    ambient::Simulation simulation;
+    double lastStep = 0, nextFrame = 0;
+    bool LoadRoutes() {
+        const auto file = _wgetenv(L"JUSTADDMP_ROUTES");
+        if (!file) return true;
+        std::ifstream input{std::filesystem::path(file)};
+        if (!simulation.Load(input)) return false;
+        rules.SetProvider(provider = kHostPlayer);
+        lastStep = Now();
+        session.On(police::kMsgState, [this](PlayerId id, ByteReader& r) {
+            police::WantedState state;
+            uint16_t seq;
+            if (id && id < kMaxPlayers && police::ReadState(r,state,seq))
+                guests[id].wanted = state.Wanted();
+        });
+        return true;
+    }
+    void Simulate(double now) {
+        if (provider != kHostPlayer || now < nextFrame) return;
+        std::vector<ambient::Body> players;
+        for (PlayerId i=1; i<kMaxPlayers; ++i) {
+            auto& g = guests[i];
+            if (!g.ready || now-g.reported>=8) {
+                g.spawned = g.wanted = g.ready = false;
+                continue;
+            }
+            const auto* p = rules.State().Find(i);
+            if (!p || !p->positioned || !p->health) continue;
+            auto pos = p->position;
+            players.push_back({{pos[0],pos[1],pos[2]},p->entity ? 2.2f : .4f,g.wanted});
+        }
+        simulation.Advance(now-lastStep,players);
+        lastStep = now;
+        nextFrame = now+.05;
+        std::vector<traffic::SpawnInfo> cars;
+        std::vector<ped::PedSpawnInfo> people;
+        simulation.Snapshot(cars,people);
+        std::vector<traffic::CarState> cs;
+        std::vector<ped::PedState> ps;
+        for (auto& c : cars) cs.push_back(c.st);
+        for (auto& p : people) ps.push_back(p.st);
+        auto ms = static_cast<uint32_t>(static_cast<uint64_t>(now*1000));
+        auto carPackets = traffic::PackStates(ms,cs);
+        auto pedPackets = ped::PackStates(ms,ps);
+        for (PlayerId i=1; i<kMaxPlayers; ++i) {
+            auto& g = guests[i];
+            if (!g.ready || !g.generation) continue;
+            if (!g.spawned) {
+                if (!cars.empty() && !session.SendTo(i,traffic::kMsgSpawn,traffic::PackSpawns(cars),Reliability::Reliable)) continue;
+                if (!people.empty() && !session.SendTo(i,ped::kMsgSpawn,ped::PackSpawns(people),Reliability::Reliable)) continue;
+                g.spawned = true;
+            }
+            for (auto& packet : carPackets) session.SendTo(i,traffic::kMsgStates,packet,Reliability::Unreliable);
+            for (auto& packet : pedPackets) session.SendTo(i,ped::kMsgStates,packet,Reliability::Unreliable);
+        }
+    }
     void Elect() {
+        if (provider == kHostPlayer) return;
         const auto now = Now();
         auto ready = [&](PlayerId id) {
             return id < kMaxPlayers && guests[id].generation && guests[id].ready && now-guests[id].reported < 8;
@@ -251,6 +311,7 @@ struct Room {
         Elect();
         const auto now = Now();
         Clock(now);
+        Simulate(now);
         for (PlayerId i=1; i<kMaxPlayers; ++i) {
             if (!guests[i].generation) continue;
             if (guests[i].respawnAt && now >= guests[i].respawnAt && rules.SetHealth(i, 100, now)) {
@@ -323,6 +384,10 @@ int main(int argc, char** argv) {
         else if (arg != "--port" || ++i == argc || !Number(argv[i], port) || port > 65535) return 2;
     }
     Room room(lan, pvp);
+    if (!room.LoadRoutes()) {
+        std::cerr << "Invalid JUSTADDMP_ROUTES file\n";
+        return 1;
+    }
     if (!room.LoadClock()) {
         std::cerr << "Invalid JUSTADDMP_WORLD configuration" << std::endl;
         return 2;

@@ -3,6 +3,9 @@
 #include "game/player_state.h"
 #include "game/world_env.h"
 #include "game/server_rules.h"
+#include "game/world_provider.h"
+#include "game/traffic_model.h"
+#include "game/ped_model.h"
 #include <chrono>
 #include <thread>
 #include <cstdio>
@@ -27,6 +30,27 @@ int main(int argc, char** argv) {
     a.On(worldenv::kMsgWorldEnv, [&](PlayerId from, ByteReader& r) {
         worldenv::Env e;
         climate = from == 0 && worldenv::Read(r, e) && e.t == 17 && e.flow == 0 && e.weather == "_default_game_rainy";
+    });
+    const bool simulated = std::string_view(argv[2]) == "3";
+    bool cars = false, people = false;
+    float carX = -1, pedX = -1;
+    b.On(traffic::kMsgSpawn,[&](PlayerId id, ByteReader& r) {
+        std::vector<traffic::SpawnInfo> v;
+        cars = !id && traffic::ReadSpawns(r,v) && v.size()==1 && v[0].model=="taxi";
+    });
+    b.On(ped::kMsgSpawn,[&](PlayerId id, ByteReader& r) {
+        std::vector<ped::PedSpawnInfo> v;
+        people = !id && ped::ReadSpawns(r,v) && v.size()==1;
+    });
+    b.On(traffic::kMsgStates,[&](PlayerId id, ByteReader& r) {
+        std::vector<traffic::CarState> v;
+        uint32_t ms;
+        if (!id && traffic::ReadStates(r,ms,v) && v.size()==1 && v[0].net==1) carX = v[0].pos.x;
+    });
+    b.On(ped::kMsgStates,[&](PlayerId id, ByteReader& r) {
+        std::vector<ped::PedState> v;
+        uint32_t ms;
+        if (!id && ped::ReadStates(r,ms,v) && v.size()==1 && v[0].net==2) pedX = v[0].pos.x;
     });
     PlayerId provider = kNoPlayer;
     b.On(0x010A, [&](PlayerId from, ByteReader& r) {
@@ -82,13 +106,19 @@ int main(int argc, char** argv) {
     a.Flush();
     std::this_thread::sleep_for(std::chrono::milliseconds(100));
     CHECK(b.Join(address));
-    CHECK(until([&] { return replay && provider == a.LocalId(); }));
+    CHECK(until([&] { return replay && provider == (simulated ? world_sync::kHeadless : a.LocalId()); }));
     CHECK(b.Broadcast(0x0100, sample.Span(), Reliability::Unreliable));
     CHECK(until([&] { return denied; }));
     CHECK(!leaked);
     CHECK(b.SendToHost(0x010B, ready, Reliability::Reliable));
     a.Leave();
-    CHECK(until([&] { return provider == b.LocalId(); }));
+    if (simulated) {
+        CHECK(until([&] { return cars && people && carX>0 && pedX>0 && !b.FindPlayer(1); }));
+        float x = carX, y = pedX;
+        CHECK(until([&] { return carX>x+.1f && pedX>y+.1f; }));
+        CHECK(provider == world_sync::kHeadless);
+        std::puts("PASS independent traffic and pedestrians after first guest leaves");
+    } else CHECK(until([&] { return provider == b.LocalId(); }));
     b.Leave();
     std::puts("PASS native SDK commands, lobby, late join and seat correction");
 }

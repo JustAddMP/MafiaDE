@@ -17,13 +17,18 @@ const cwd = fileURLToPath(new URL('../', import.meta.url))
 const directory = process.argv[2] ?? 'out'
 const climate = join(temp, 'world')
 writeFileSync(climate, '17 0 _default_game_rainy')
+const routes = join(temp, 'routes')
+writeFileSync(routes, 'car 8 taxi 0 10 0 200 10 0 200 50 0\nped 2 - 0 20 0 200 20 0 200 60 0\n')
 const database = join(temp, 'probe.sqlite')
 async function run(pass) {
+  const env = { ...process.env, JUSTADDMP_ACCOUNTS: accounts, JUSTADDMP_WORLD: climate }
+  delete env.JUSTADDMP_ROUTES
+  if (pass === 3) env.JUSTADDMP_ROUTES = routes
   const host = spawn(process.execPath, [
     '../server/server.mjs', '--native', directory + '/MafiaServer.exe', '--game', 'mafia-de',
     '--port', '0', '--sdk', '../sdk/src/index.mjs', '--resource', 'standalone/probe-plugin.mjs',
     '--admin', 'Driver', '--database', database
-  ], { cwd, env: { ...process.env, JUSTADDMP_ACCOUNTS: accounts, JUSTADDMP_WORLD: climate }, windowsHide: true, stdio: ['pipe', 'pipe', 'inherit'] })
+  ], { cwd, env, windowsHide: true, stdio: ['pipe', 'pipe', 'inherit'] })
   const closed = once(host, 'close')
   const output = createInterface({ input: host.stdout })
   const timer = setTimeout(() => host.kill(), 30000)
@@ -56,8 +61,9 @@ async function run(pass) {
 try {
   await run(1)
   await run(2)
+  await run(3)
 } finally {
-  for (const file of [accounts, climate, database, database + '-wal', database + '-shm']) {
+  for (const file of [accounts, climate, routes, database, database + '-wal', database + '-shm']) {
     try { unlinkSync(file) } catch (error) { if (error.code !== 'ENOENT') throw error }
   }
   rmdirSync(temp)
