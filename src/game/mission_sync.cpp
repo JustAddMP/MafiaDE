@@ -1620,7 +1620,8 @@ void MissionSync::Tick(float dt) {
         {
             std::lock_guard lock(sh.mu);
             following = _session && _session->IsActive() && !_session->IsHost();
-            hosting = _session && _session->IsActive() && _session->IsHost();
+            // The private server accepts nobody. Preserve normal solo profile, Free Ride and story saves.
+            hosting = _session && _session->IsActive() && _session->IsHost() && !_session->IsPrivate();
             hostChapter = hosting && sh.hostChapter;
         }
         save_guard::Want(following || hostChapter, hosting);

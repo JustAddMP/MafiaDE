@@ -95,6 +95,11 @@ int main() {
     CHECK(sample(1, 1, walk));
     CHECK(!sample(1, 0xffffffffu, walk));
 
+    walk.pos[0] = 510;
+    CHECK(sample(1, 2, walk));
+    walk.pos[0] = 520;
+    CHECK(!sample(1, 3, walk));   // a second packet does not grant another burst
+    CHECK(sample(1, 4, walk, 1.3));
     const auto request = car_damage::WriteRequest({car_damage::CarRef::kPlayer, 0, 77});
     CHECK(rules.Allow(0x0252, 1, 2, request, R, 1, true));
     CHECK(!rules.Allow(0x0252, 1, 0, request, R, 1, true));

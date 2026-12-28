@@ -1,4 +1,5 @@
 #include "game/server_rules.h"
+#include "net/lobby.h"
 #include "game/car_look.h"
 #include "game/characters.h"
 #include "game/player_state.h"
@@ -48,8 +49,17 @@ bool Rules::Sample(PlayerId from, std::span<const uint8_t> data, double now) {
     draft.SetHealth(from, std::min<int>(s.health, 100));  // native observation reconciles pending hits
     // Story loads, leash teleports and respawns may snap across town. Require a gap before accepting a jump.
     const double gap = std::max(0.0, now - p.accepted);
-    const float step = gap >= 0.5 ? 4e6f : static_cast<float>(12 + 150 * gap);
-    if (s.health && !draft.Move(from, stamp, {s.pos[0], s.pos[1], s.pos[2]}, step)) return false;
+    const auto* prior = world_.Find(from);
+    const bool snap = !prior || !prior->positioned || gap >= 0.5;
+    const double budget = snap ? 4e6 : p.travel + gap * (car || prior->entity ? 150 : 30);
+    double spent = 0;
+    if (!snap) {
+        const auto& prev = prior->position;
+        spent = std::hypot(s.pos[0] - prev[0], s.pos[1] - prev[1], s.pos[2] - prev[2]);
+        if (spent > budget) return false;
+    }
+    if (s.health && !draft.Move(from, stamp, {s.pos[0], s.pos[1], s.pos[2]}, static_cast<float>(budget)))
+        return false;
     if (car && s.health && s.seat != 9) {
         const auto key = Key(s.keyOwner, s.vehId);
         if (!draft.Claim(from, key, s.seat)) {
@@ -71,6 +81,7 @@ bool Rules::Sample(PlayerId from, std::span<const uint8_t> data, double now) {
     p.state.assign(data.begin(), data.end());
     p.stamp = stamp;
     p.accepted = now;
+    p.travel = std::min(12.0, budget - spent);
     return true;
 }
 
@@ -89,7 +100,16 @@ bool Rules::Replay(PlayerId id, ByteWriter& out) const {
     out.U8(id);
     out.U16(static_cast<uint16_t>(p.model.size()));
     if (!p.model.empty()) out.Bytes(p.model);
-    if (!p.state.empty()) out.Bytes(p.state);
+    if (!p.state.empty()) {
+        // A lethal verdict can free a seat between successive native samples. Never replay the stale claim.
+        ByteReader r(p.state);
+        player_wire::PlayerState state;
+        uint32_t stamp;
+        if (!player_wire::Read(r, state, stamp)) return false;
+        state.health = static_cast<uint8_t>(world_.Health(id));
+        if (!state.health) state.flags &= ~player_wire::kInVehicle;
+        player_wire::Write(out, state, stamp);
+    }
     return true;
 }
 
@@ -121,8 +141,8 @@ bool Rules::Allow(uint16_t msg, PlayerId from, PlayerId target, std::span<const 
     if (from >= kMaxPlayers || (!all && target >= kMaxPlayers)) return false;
     ByteReader r(data);
     switch (msg) {
-    case 0x0020: case 0x0022: return host && all && reliable; // Core lobby state and start
-    case 0x0021: return !host && target == kHostPlayer && reliable; // ready
+    case Lobby::kMsgState: case Lobby::kMsgStart: return host && all && reliable; // Core lobby state and start
+    case Lobby::kMsgReady: return !host && target == kHostPlayer && reliable; // ready
     case 0x0100: return all && !reliable && Sample(from, data, now);
     case 0x0101: {
         const auto owner = r.U8();

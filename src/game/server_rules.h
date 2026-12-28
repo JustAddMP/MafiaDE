@@ -29,6 +29,7 @@ private:
         std::vector<uint8_t> model, state;
         uint32_t stamp = 0;
         double accepted = 0, nextDenial = 0;
+        double travel = 12;  // burst allowance in metres, replenished using server time
         Denial denied;
     };
     std::array<Peer, net::kMaxPlayers> peers_{};
