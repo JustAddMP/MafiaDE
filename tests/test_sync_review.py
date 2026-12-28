@@ -225,6 +225,52 @@ class ImpactTiming(unittest.TestCase):
         """)
 
 
+class ProviderHandover(unittest.TestCase):
+    def test_release_old_ambient_entities_on_new_lease(self):
+        from lupa.lua51 import LuaRuntime
+        lua = LuaRuntime()
+        lua.execute("""
+        MafiaCoop = {now=7, inWorldAt=2, worldRevision="10", Player=function() return {} end}
+        game = {game={GetLoadedSaveId=function() return "freeroam_test" end}}
+        """)
+        for name in ("traffic_sync", "ped_sync", "npc_sync"):
+            lua.execute((root / f"src/game/{name}.lua").read_text(encoding="utf8"))
+        lua.execute("""
+        local M = MafiaCoop
+        local T, P, N = M.Traffic, M.Peds, M.Npc
+        local function step()
+          local events = T.Update(0.016, "S 0 0 7")
+          P.Update(0.016, "S 0 0 7")
+          N.Update(0.016, "S 0 0")
+          return events
+        end
+        step()
+        local cars, peds, npcs = 0, 0, 0
+        T.copies[5] = {key=5}
+        T.list[7] = {}
+        T.Remove = function() cars = cars+1 end
+        P.copies[42] = {}
+        P.queue = {42}
+        local release = P.DropAll
+        P.DropAll = function(why,gone)
+          assert(not gone)
+          peds = peds+1
+          return release(why,gone)
+        end
+        N.copies[5] = {}
+        N.host[5], N.sent[5] = {}, {}
+        N.DropAllCopies = function() npcs=npcs+1; N.copies={} end
+        M.worldRevision = "11"
+        local events = step()
+        assert(not events:find("TG 5"))  -- id 5 can already refer to the new owner's car
+        assert(not next(T.list) and not next(T.copies))
+        assert(not next(P.copies) and not next(P.queue))
+        assert(not next(N.copies) and not next(N.host) and not next(N.sent))
+        step()
+        assert(cars==1 and peds==1 and npcs==1)
+        """)
+
+
 class SeatAdapter(unittest.TestCase):
     def test_server_correction(self):
         from lupa.lua51 import LuaRuntime

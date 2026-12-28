@@ -8,6 +8,7 @@
 #include "dll/ui_input.h"
 #include "game/characters.h"
 #include "game/dedicated_client.h"
+#include "game/world_provider.h"
 #include "game/latency.h"
 #include "game/explosion_sync.h"
 #include "game/item_sync.h"
@@ -482,11 +483,13 @@ public:
 
     void LobbyModes(std::vector<LobbyMode>& out) override {
         out.push_back({"FREE RIDE", true, ""});
+        if (world_sync::Dedicated()) return;
         out.push_back({"STORY", true, ""});  // the host continues his story, guests load his checkpoint (MissionSync)
         const auto& chapters = MissionSync::Chapters();
         for (size_t i = 0; i < chapters.size(); ++i) out.push_back({ChapterLabel(i, chapters[i]), true, ""});
     }
     bool StartMode(int mode) override {
+        if (world_sync::Dedicated() && mode != kModeFreeRide) return false;
         if (PlayerSync::InWorld()) {
             MC_LOG_INFO("lobby: start of mode %d, but we are in the world already", mode);
             return false;
