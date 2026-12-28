@@ -4,6 +4,7 @@
 #include "game/characters.h"
 #include "game/lua.h"
 #include "game/player_sync.h"
+#include "game/world_provider.h"
 #include "render/overlay.h"
 
 #include <algorithm>
@@ -26,14 +27,18 @@ std::string _notice;
 // a Lua call or a call back into PlayerSync (which itself reads Model()).
 std::mutex _mu;
 bool _dedicated = false;
+world_sync::Election _election;
+float _presenceIn = 0;
+bool _inWorld = false;
 std::string _model;
 int _health = -1;
 uint64_t _revision = 0;
 
-void OnHello(net::PlayerId from, net::ByteReader& r) {
-    if (from != net::kHostPlayer || r.U8() != 1 || !r.Ok() || !r.AtEnd()) return;
+bool OnHello(net::PlayerId from, net::ByteReader& r) {
+    if (from != net::kHostPlayer || r.U8() != 1 || !r.Ok() || !r.AtEnd() || !_election.Announce()) return false;
     std::lock_guard lock(_mu);
     _dedicated = true;
+    return true;
 }
 
 void OnCommand(net::PlayerId from, net::ByteReader& r) {
@@ -107,17 +112,42 @@ void GameTick(lua_State* L, float) {
 
 void Install() { lua::AddTickCallback(&GameTick); }
 
-void Attach(net::Session& session) {
+void Attach(net::Session& session, Refresh refresh) {
     Reset();
-    session.On(0x0109, [&session](net::PlayerId from, net::ByteReader& r) {
-        if (session.IsActive() && !session.IsHost()) OnHello(from, r);
+    const auto apply = [&session, refresh] {
+        world_sync::source = _election.id;
+        ++world_sync::revision;
+        refresh(session);
+    };
+    session.On(0x0109, [&session, apply](net::PlayerId from, net::ByteReader& r) {
+        if (session.IsActive() && !session.IsHost() && OnHello(from, r)) apply();
+    });
+    session.On(world_sync::kProvider, [&session, apply](net::PlayerId from, net::ByteReader& r) {
+        if (session.IsActive() && !session.IsHost() && _election.Read(from, r)) apply();
     });
     session.On(0x0108, [&session](net::PlayerId from, net::ByteReader& r) {
         if (session.IsActive() && !session.IsHost()) OnCommand(from, r);
     });
 }
 
+void Tick(net::Session& session, float dt) {
+    if (!_election.Dedicated() || !session.IsActive()) return;
+    const bool inWorld = PlayerSync::InWorld() && PlayerSync::SaveId().starts_with("freeroam");
+    _presenceIn -= dt;
+    if (_presenceIn > 0 && inWorld == _inWorld) return;
+    const uint8_t ready[] = {static_cast<uint8_t>(inWorld)};
+    if (session.SendToHost(world_sync::kPresence, ready, net::Reliability::Reliable)) {
+        _presenceIn = 2;
+        _inWorld = inWorld;
+    }
+}
+
 void Reset() {
+    _election = {};
+    _presenceIn = 0;
+    _inWorld = false;
+    world_sync::source = net::kHostPlayer;
+    ++world_sync::revision;
     _messages.clear();
     _notice.clear();
     _until = {};

@@ -215,6 +215,29 @@ void DrawNotice(render::DrawList& d, float w, float h) {
     d.Text(x, y, text, px, 0xFFE9E5DB);
 }
 
+// The provider changed while the network session stayed alive. Drop provider-owned ids and queues
+// before the next packet in this poll. Keep player puppets, chat, saves and the session transport intact.
+void RefreshWorld(net::Session& session) {
+    WorldEnvSync::Detach();
+    NpcSync::Detach();
+    TrafficSync::Detach();
+    PedSync::Detach();
+    ItemSync::Detach();
+    DoorSync::Detach();
+    PoliceSync::Detach();
+    CarDamageSync::Detach();
+    CarLookSync::Detach();
+    WorldEnvSync::Attach(session);
+    NpcSync::Attach(session);
+    TrafficSync::Attach(session);
+    PedSync::Attach(session);
+    ItemSync::Attach(session);
+    DoorSync::Attach(session);
+    PoliceSync::Attach(session);
+    CarDamageSync::Attach(session);
+    CarLookSync::Attach(session);
+}
+
 class MafiaModule final : public GameModule {
 public:
     bool AutoHost() const override { return true; }
@@ -255,7 +278,7 @@ public:
     void OnSessionStart(net::Session& session) override {
         _session = &session;
         latency::Attach(&session);  // lanes, send priorities, the LAT trace (game/latency.h)
-        DedicatedClient::Attach(session);
+        DedicatedClient::Attach(session, &RefreshWorld);
         PlayerSync::Attach(session);
         WorldEnvSync::Attach(session);
         JoinSync::Attach(session);
@@ -343,6 +366,7 @@ public:
         DoorSync::OnReconnected();  // the doors around us are asked for again
     }
     void SessionTick(float dt) override {
+        if (_session) DedicatedClient::Tick(*_session, dt);
         PlayerSync::Tick(dt, EnterVehicleHeld(), AimHeld());
         WorldEnvSync::Tick(dt);
         MissionSync::Tick(dt);
@@ -381,6 +405,8 @@ public:
         case 0x0107: return "ServerCorrection";
         case 0x0108: return "ServerCommand";
         case 0x0109: return "DedicatedHello";
+        case 0x010A: return "WorldProvider";
+        case 0x010B: return "WorldPresence";
         case 0x0200: return "WorldEnv";
         case 0x0201: return "MissionState";
         case 0x0202: return "HostSave";
