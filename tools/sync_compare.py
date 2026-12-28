@@ -68,7 +68,7 @@ TARGETS = {
     "seat.flips_per_min": ("<=", 0, "puppet off its seat and back while its player sits on steadily (PR ejects), per minute in a vehicle"),
     "seat.bike_fallbacks": ("<=", 0, "bike saddle fallbacks observed by seat samples or events"),
     "car.pinned": ("<=", 10.0, "car copy pinned (% of samples)"),
-    "car.speed_ratio": ("between", (0.9, 1.1), "copy speed / driver's speed, median"),
+    "car.speed_ratio": ("between", (0.9, 1.1), "copy / target ground speed, median"),
     "traffic.true_p95": ("<=", 1.5, "traffic copy vs the host's car at the same moment, p95 (m)"),
     "traffic.shown": (">=", 95.0, "the host's traffic shown on a guest's game while near it (% of the time)"),
     "traffic.crew_exits_per_min": ("<=", 1.0, "traffic copies whose crew was sent out, per minute with copies"),
@@ -381,6 +381,66 @@ def loaded_bins(tr, bins):
     return kept
 
 
+# VEH is nominally sampled at 60 Hz. Require one sustained drive even on a slow receiver.
+MIN_DRIVE_SAMPLES = 30
+MIN_DRIVE_SPAN = 2.0
+MAX_DRIVE_GAP = 0.3  # same continuity limit as the vehicle time series
+
+
+def ground_speed_ratio(f):
+    """Only the target must move. A stationary copy of a moving driver is a genuine zero."""
+    if f.get("have") != "1" or f.get("pin") != "0" or f.get("key") in (None, "", "-"):
+        return None
+    # A frozen car or scripted bike uses Fix::Pin (2) even when the controller's pin bit is zero.
+    # Measure free physics and blends only. Snaps (3) do not represent sustained driving either.
+    if f.get("fix") not in ("0", "1"):
+        return None
+    target, copy = vec(f.get("tv")), vec(f.get("cv"))
+    if not all(v and len(v) == 3 and all(map(math.isfinite, v)) for v in (target, copy)):
+        return None
+    speed = math.hypot(*target[:2])
+    if speed <= 2 or not math.isfinite(speed):
+        return None
+    ratio = math.hypot(*copy[:2]) / speed
+    return ratio if math.isfinite(ratio) else None
+
+
+def record_drive_speed(veh, who):
+    """Never combine brief hops, pinned intervals or different cars into a qualifying drive."""
+    ratios, run = [], []
+    eligible = 0
+    longest = 0.0
+    start = last = None
+    key = None
+
+    def finish():
+        if len(run) >= MIN_DRIVE_SAMPLES and last - start >= MIN_DRIVE_SPAN:
+            ratios.extend(run)
+
+    for t, f in veh:
+        ratio = ground_speed_ratio(f) if math.isfinite(t) else None
+        if run and (ratio is None or f["key"] != key or not 0 < t - last <= MAX_DRIVE_GAP):
+            finish()
+            run.clear()
+        if ratio is None:
+            continue
+        if not run:
+            start, key = t, f["key"]
+        run.append(ratio)
+        last = t
+        eligible += 1
+        longest = max(longest, last - start)
+    finish()
+    if not ratios:
+        print("    INCOMPLETE %s car.speed_ratio: %d eligible samples, longest %.2fs; need %d samples over "
+              "%.1fs on one unpinned car with target ground speed >2 m/s" %
+              (who, eligible, longest, MIN_DRIVE_SAMPLES, MIN_DRIVE_SPAN))
+        return
+    print("    copy / target ground speed (>2 m/s, unpinned, %d samples): median %.2f, p10 %.2f, p90 %.2f" %
+          (len(ratios), pct(ratios, 50), pct(ratios, 10), pct(ratios, 90)))
+    record("car.speed_ratio", pct(ratios, 50), who)
+
+
 def compare(sender, receiver, args, worst):
     """How player `sender.local` looked on `receiver`'s game."""
     sid = sender.local
@@ -634,13 +694,14 @@ def compare(sender, receiver, args, worst):
             "player_mode", "fix", "mult", "want", "measured", "carry"], rows)
 
     # ---- cars ----
-    veh = [(t, f) for t, f in receiver.records["VEH"] if num(f.get("id"), -1) == sid]
+    veh = [(t, f) for t, f in receiver.records["VEH"]
+           if num(f.get("id"), -1) == sid and (not stamps or lo <= to_sender(t) <= hi)]
     cr = Series([(t, f) for t, f in receiver.records["CR"] if f.get("drv") == str(sid)], gap=0.3)
     if veh:
         pinned = sum(1 for _, f in veh if f.get("pin") == "1")
         pins = Counter(WHY.get(int(num(f.get("why"), 0)), "?") for _, f in veh if f.get("jp") == "1")
         retries = sum(1 for _, f in veh if f.get("rt") == "1")
-        errs, spd, steer_d, angle_d, rows = [], [], [], [], []
+        errs, steer_d, angle_d, rows = [], [], [], []
         eng = Counter()
         how = Counter()
         for t, f in veh:
@@ -655,8 +716,6 @@ def compare(sender, receiver, args, worst):
                     worst.append((e, "car", label, receiver.wall(t), sender_wall(t),
                                   "%s, %s" % ("pinned" if f.get("pin") == "1" else "own physics", f.get("key"))))
             tsp, csp = num(f.get("tsp"), 0), num(f.get("csp"), 0)
-            if tsp > 2:
-                spd.append(csp / tsp)
             c = cr.nearest(t, 0.06)
             rb = vec(c.get("rb")) if c else None
             if c:
@@ -677,10 +736,7 @@ def compare(sender, receiver, args, worst):
         if errs:
             print("    car copy vs the driver's car at the same moment: %s" % stats_line(errs))
             record("car.p95", pct(errs, 95), who)
-        if spd:
-            print("    copy speed / driver's speed (above 2 m/s): median %.2f, p10 %.2f, p90 %.2f" % (
-                pct(spd, 50), pct(spd, 10), pct(spd, 90)))
-            record("car.speed_ratio", pct(spd, 50), who)
+        record_drive_speed(veh, who)
         if steer_d:
             print("    steering wish on the copy vs the driver's (did SetSteer stick): mean diff %.3f, p95 %.3f" % (
                 statistics.fmean(steer_d), pct(steer_d, 95)))

@@ -98,6 +98,46 @@ class Coverage(unittest.TestCase):
                    (4, "local player in world")]
         self.assertEqual(sync.loaded_bins(tr, bins), bins[:4] + bins[8:])
 
+    def measure_drive(self, rows, who="host on guest"):
+        output = StringIO()
+        with redirect_stdout(output):
+            sync.record_drive_speed(rows, who)
+        return output.getvalue()
+
+    def drive_rows(self, count=41, interval=0.05, **updates):
+        fields = dict(have="1", key="car", pin="0", fix="0", tv="3,4,2", cv="4,3,20", tsp="5.385", csp="20.62")
+        fields.update(updates)
+        return [(i * interval, fields) for i in range(count)]
+
+    def test_speed_ratio_rejects_vertical_motion_and_pins(self):
+        # A pinned drop qualified at 2.031 m/s in 3D even though it moved only 0.218 m/s horizontally.
+        fall = dict(tv="0.019,0.217,-2.019", cv="0.633,1.385,-0.119", tsp="2.031", csp="1.527")
+        for fields in (fall, dict(fall, pin="1"), dict(pin="1"), dict(have="0"), dict(tv="2,0,99"),
+                       dict(fix="2", pin="0"), dict(fix="3"), dict(fix=None),
+                       dict(cv="0"), dict(tv="nan,2,1"), dict(cv="1,inf,1"), dict(key="-")):
+            with self.subTest(fields=fields):
+                self.assertIn("INCOMPLETE", self.measure_drive(self.drive_rows(**fields)))
+                self.assertFalse(sync.METRICS)
+
+    def test_drive_needs_count_and_span_in_one_continuous_run(self):
+        rows = self.drive_rows()
+        for bad in (rows[:1], self.drive_rows(29, .1), self.drive_rows(80, .01),
+                    rows[:20] + [(t + 10, f) for t, f in rows[20:]],
+                    rows[:20] + [(t, dict(f, key="other")) for t, f in rows[20:]],
+                    rows[:20] + [(1, dict(rows[20][1], pin="1"))] + rows[21:]):
+            self.assertIn("INCOMPLETE", self.measure_drive(bad))
+            self.assertFalse(sync.METRICS)
+        self.measure_drive(self.drive_rows(30, .1))
+        self.assertEqual(sync.METRICS, [("car.speed_ratio", 1.0, "host on guest")])
+
+    def test_ground_speed_does_not_excuse_stalled_or_slow_copies(self):
+        for cv, ratio in (("0,0,12", 0), ("3.75,0,0", .75), ("8,0,0", 1.6)):
+            sync.METRICS.clear()
+            self.measure_drive(self.drive_rows(cv=cv))
+            self.assertEqual(sync.METRICS, [("car.speed_ratio", ratio, "host on guest")])
+            with redirect_stdout(StringIO()):
+                self.assertEqual(sync.check(), 1)
+
     def test_pipeline(self):
         tx = {23: (10, {"wait": "2"})}
         f = dict(sT="23", age="12", queue="3", script="4")
@@ -130,7 +170,7 @@ class Coverage(unittest.TestCase):
         for metric in ("traffic.true_p95", "traffic.shown", "npc.p95", "ped.coverage", "session.mismatch"):
             sync.record(metric, 0)
         for who in ("host on guest", "guest on host"):
-            for metric in ("foot.p95", "foot.shown", "car.p95", "car.speed_ratio"):
+            for metric in ("foot.p95", "foot.shown", "car.p95"):
                 sync.record(metric, 1, who)
             rows = []
             for n in range(40):
@@ -140,6 +180,12 @@ class Coverage(unittest.TestCase):
                                 seated="1", ejects="0")))
             with redirect_stdout(StringIO()):
                 sync.seat_flips(rows, who)
+        self.measure_drive(self.drive_rows(), "guest on host")
+        self.measure_drive(self.drive_rows(count=1))
+        for scenario in ("drive", "release"):
+            self.assertEqual(sync.coverage(scenario, "default", self.traces), ["host on guest car.speed_ratio"])
+        self.measure_drive(self.drive_rows())
+        self.assertFalse(sync.coverage("drive", "default", self.traces))
         self.assertFalse(sync.coverage("release", "default", self.traces))
         sync.RIDES["guest on host"]["bike_confirmed"] -= 1
         self.assertTrue(sync.coverage("release", "default", self.traces))
