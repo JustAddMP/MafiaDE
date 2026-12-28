@@ -29,6 +29,10 @@ struct Denial {
 
 class Rules {
 public:
+    bool AllowSession(const net::Session& session, uint16_t msg, net::PlayerId from, net::PlayerId target,
+                      std::span<const uint8_t> data, net::Reliability rel, double now, bool friendlyFire) {
+        return Allow(msg, from, target, data, rel, now, friendlyFire, session.IsPrivate());
+    }
     bool Allow(uint16_t msg, net::PlayerId from, net::PlayerId target, std::span<const uint8_t> data,
                net::Reliability rel, double now, bool friendlyFire, bool privateSession = false);
     bool SetHealth(net::PlayerId id, int hp, double now);
