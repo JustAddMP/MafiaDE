@@ -208,6 +208,32 @@ class Coverage(unittest.TestCase):
         self.assertEqual((counts["wrong"], counts["hid"], counts["stale"]), (5, 5, 1))
 
 
+class CopyPlacement(unittest.TestCase):
+    def test_transient_blocker_is_rechecked(self):
+        from lupa.lua51 import LuaRuntime
+        source = (root / "src/game/player_sync.lua").read_text(encoding="utf8")
+        chunk = source[source.index("function M.AsideSpotFor"):source.index("function M.PlaceLog")]
+        LuaRuntime().execute("""
+        local checks = 0
+        M = {now=10, CarHeading=function() return 1,0 end}
+        function log() end
+        function mc_asidespot(x,y,hx,hy,near,mask)
+          if mask == 0 then return 9,6,6 end
+        end
+        function M.SpotUsable()
+          checks = checks + 1
+          return checks > 1, 3
+        end
+        """ + chunk + """
+        local c = {tx=0,ty=0,key="bike"}
+        assert(not M.AsideSpotFor(c))
+        M.now = 11
+        assert(not M.AsideSpotFor(c) and checks == 1)
+        M.now = 12
+        assert(M.AsideSpotFor(c).i == 9 and checks == 2)
+        """)
+
+
 class WorldReload(unittest.TestCase):
     def test_invalid_puppet_and_immediate_world_changes(self):
         from lupa.lua51 import LuaRuntime

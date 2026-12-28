@@ -107,8 +107,10 @@ Pt AsideCandidate(float tx, float ty, float hx, float hy, int index) {
     Frame(hx, hy, fx, fy);
     const float rx = fy, ry = -fx;  // to the right of the heading
     // beside first, then behind / ahead, then further out to the sides
-    static const float kAcross[kAsideCandidates] = {6.0f, -6.0f, 0.0f, 0.0f, 9.0f, -9.0f};
-    static const float kAlong[kAsideCandidates] = {0.0f, 0.0f, -7.5f, 7.5f, 0.0f, 0.0f};
+    // At a crowded junction the axes can all be blocked. Keep diagonals within
+    // 9 m too, so the 16 m nearby-car scan still covers the full clearance.
+    static const float kAcross[kAsideCandidates] = {6, -6, 0, 0, 9, -9, 6, -6, 6, -6};
+    static const float kAlong[kAsideCandidates] = {0, 0, -7.5f, 7.5f, 0, 0, -6, -6, 6, 6};
     if (index < 0 || index >= kAsideCandidates) return {tx, ty};
     return {tx + rx * kAcross[index] + fx * kAlong[index], ty + ry * kAcross[index] + fy * kAlong[index]};
 }

@@ -108,10 +108,10 @@ struct Pt {
 };
 struct Spot {
     bool ok = false;
-    int index = -1;  // which candidate (0 right, 1 left, 2 behind, 3 ahead, 4 far right, 5 far left)
+    int index = -1;  // right, left, behind, ahead, far right, far left, then the four diagonals
     float x = 0, y = 0;
 };
-constexpr int kAsideCandidates = 6;
+constexpr int kAsideCandidates = 10;
 // The candidate spot `index` beside his car at tx,ty with heading hx,hy (need not be normalised; (0,0) = +x)
 Pt AsideCandidate(float tx, float ty, float hx, float hy, int index);
 // The first candidate that no other car (cars) stands on; `rejected` = bits of candidates the caller found unusable

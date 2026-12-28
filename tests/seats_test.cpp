@@ -202,6 +202,12 @@ void TestAsideSpot() {
     for (int i = 0; i < kAsideCandidates; ++i) full.push_back(AsideCandidate(0, 0, 1, 0, i));
     Check(!AsideSpot(0, 0, 1, 0, full).ok, "aside: every spot has a car: none");
     Check(!AsideSpot(0, 0, 1, 0, {}, (1u << kAsideCandidates) - 1).ok, "aside: every spot rejected: none");
+    const Spot corner = AsideSpot(0, 0, 1, 0, {{0, 0}}, 63u);
+    Check(corner.ok && corner.index == 6 && corner.x == -6 && corner.y == -6,
+          "aside: a diagonal remains when both axes are blocked");
+    const Spot alternate = AsideSpot(0, 0, 1, 0, {{0, 0}, {-6, -6}}, 63u);
+    Check(alternate.ok && alternate.index == 7 && alternate.y == 6,
+          "aside: occupied diagonal is excluded too");
     const auto pts = ParsePoints("1.5,2 x 3,4.25 5, 7,8");
     Check(pts.size() == 3 && pts[0].x == 1.5f && pts[1].y == 4.25f && pts[2].x == 7.0f,
           "aside: car list parsed, garbage skipped");

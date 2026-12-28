@@ -1218,18 +1218,23 @@ function M.SpotUsable(c, x, y)
 end
 
 -- A free spot beside his car for its copy (src/game/seats.h AsideSpot: no car within kAsideClear; then the ground /
--- wall check here). Spots found unusable are not tried again while his spot stays blocked (c.asideRej).
+-- wall check here). A passing vehicle can block the ray temporarily.
 function M.AsideSpotFor(c, near)
   if not mc_asidespot then return nil end
   local hx, hy = M.CarHeading(c)
-  c.asideRej = c.asideRej or 0
-  for _ = 1, 6 do
+  if not c.asideRej or M.now >= (c.asideRetry or 0) then
+    c.asideRej, c.asideRetry = 0, M.now + 2
+  end
+  for _ = 1, 10 do
     local i, x, y = mc_asidespot(c.tx, c.ty, hx, hy, near or "", c.asideRej)
     if not i then return nil end
     local ok, z, why = M.SpotUsable(c, x, y)
     if ok then return { i = i, x = x, y = y, z = z } end
     c.asideRej = c.asideRej + 2 ^ i
-    log(string.format("car %s: spot %d beside it (%.1f %.1f) not usable: %s", c.key, i, x, y, tostring(why)))
+    if not c.asideLogged or M.now >= c.asideLogged + 10 then
+      log(string.format("car %s: spot %d beside it (%.1f %.1f) not usable: %s", c.key, i, x, y, tostring(why)))
+      c.asideLogged = M.now
+    end
   end
   return nil
 end
