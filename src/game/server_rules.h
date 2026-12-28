@@ -32,6 +32,8 @@ public:
     bool Allow(uint16_t msg, net::PlayerId from, net::PlayerId target, std::span<const uint8_t> data,
                net::Reliability rel, double now, bool friendlyFire, bool privateSession = false);
     bool SetHealth(net::PlayerId id, int hp, double now);
+    void SetProvider(net::PlayerId id) { provider_ = id; }
+    bool Equip(net::PlayerId id, const std::string& weapon);
     void Drop(net::PlayerId id);
     bool Replay(net::PlayerId id, net::ByteWriter& out) const;
     Correction TakeCorrection(net::PlayerId id);
@@ -39,7 +41,9 @@ public:
     const net::authority::World& State() const { return world_; }
 
 private:
+    net::PlayerId provider_ = net::kHostPlayer;
     struct Peer {
+        std::string equipped;
         std::vector<uint8_t> model, state;
         uint32_t stamp = 0;
         double accepted = 0, nextDenial = 0;

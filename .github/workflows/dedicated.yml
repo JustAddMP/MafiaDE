@@ -14,12 +14,12 @@ jobs:
       - uses: actions/checkout@v6
         with:
           repository: JustAddMP/server
-          ref: 59ea68b5ea63a70029ff483779544d9bc82359d7
+          ref: 6f467ba5efc93624074f9ea2341df101c0c049b2
           path: server
       - uses: actions/checkout@v6
         with:
           repository: JustAddMP/sdk
-          ref: b2d51306aa953cf4a2bce1eb35373ff78bb9bc91
+          ref: 0f72cebdb67e5ce02599018cf8b7b2afdb3db32a
           path: sdk
       - uses: actions/setup-node@v6
         with:

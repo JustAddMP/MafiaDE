@@ -1,11 +1,15 @@
 // Native Free Ride host. No game DLL, graphics, Steam or retail installation.
 #include <windows.h>
 #include "net/dedicated.h"
+#include "net/discovery.h"
 #include "game/server_rules.h"
 #include "game/characters.h"
 #include <charconv>
 #include <chrono>
 #include <iomanip>
+#include <fstream>
+#include <set>
+#include <filesystem>
 #include <iostream>
 #include <sstream>
 
@@ -47,23 +51,94 @@ struct Guest {
     uint32_t generation = 0;
     std::string name;
     int health = 100;
-    std::string outfit;
+    bool ready = false;
+    double reported = 0, commandAt = 0;
+    std::string outfit, account;
 
-    void Emit(PlayerId id, const char* event) const {
+    void Emit(PlayerId id, const char* event, const std::string& text = {}) const {
         std::cout << R"({"v":1,"game":"mafia-de","event":")" << event
                   << R"(","player":{"id":)" << int(id) << R"(,"joinSeq":)" << generation
                   << R"(,"name":)" << std::quoted(name) << R"(,"health":)" << health;
         if (!outfit.empty()) std::cout << R"(,"outfit":)" << std::quoted(outfit);
-        std::cout << "}}" << std::endl;
+        std::cout << "}";
+        if (!account.empty() && std::string_view(event) == "playerConnect")
+            std::cout << ",\"account\":" << std::quoted(account);
+        if (!text.empty()) std::cout << ",\"text\":" << std::quoted(text);
+        std::cout << "}" << std::endl;
     }
 };
 
+SessionConfig RoomConfig() {
+    auto cfg = NativeConfig("Free Ride Server");
+    cfg.maxPlayers = kMaxPlayers;
+    return cfg;
+}
+
 struct Room {
+    PlayerId provider = kNoPlayer;
+    uint32_t epoch = 1;
+    void Announce(PlayerId id) {
+        ByteWriter w;
+        w.U8(provider);
+        w.U32(epoch);
+        session.SendTo(id, 0x010A, w.Span(), Reliability::Reliable);
+    }
+    void Elect() {
+        const auto now = Now();
+        auto ready = [&](PlayerId id) {
+            return id < kMaxPlayers && guests[id].generation && guests[id].ready && now-guests[id].reported < 8;
+        };
+        if (ready(provider)) return;
+        PlayerId next = kNoPlayer;
+        for (PlayerId i=1; i<kMaxPlayers; ++i) if (ready(i)) { next = i; break; }
+        if (provider == next) return;
+        rules.SetProvider(provider = next);
+        ++epoch;
+        for (PlayerId i=1; i<kMaxPlayers; ++i) if (guests[i].generation) Announce(i);
+    }
+    bool LoadAccounts() {
+        const auto path = _wgetenv(L"JUSTADDMP_ACCOUNTS");
+        if (!path) return true;
+        std::ifstream file{std::filesystem::path(path)};
+        std::map<std::string, std::string> accounts;
+        std::set<std::string> tokens;
+        std::string line;
+        while (std::getline(file, line)) {
+            if (line.empty()) continue;
+            const auto split = line.find(' ');
+            if (!split || split > 32) return false;
+            const auto name = line.substr(0, split);
+            const auto token = line.substr(split+1);
+            if (name.find_first_not_of("abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789_-") != std::string::npos ||
+                token.size() != 64 || token.find_first_not_of("0123456789abcdef") != std::string::npos ||
+                !accounts.emplace(name, token).second || !tokens.insert(token).second) return false;
+        }
+        if (!file.eof() || accounts.empty()) return false;
+        session.accountPassword = [accounts = std::move(accounts)](const std::string& name) {
+            auto it = accounts.find(name);
+            return it == accounts.end() ? std::string{} : it->second;
+        };
+        return true;
+    }
     server::Rules rules;
     Guest guests[kMaxPlayers];
     Dedicated host;
     Session& session;
-    explicit Room(bool lan, bool pvp) : host(NativeConfig("Free Ride Server"), lan), session(host.session) {
+    explicit Room(bool lan, bool pvp) : host(RoomConfig(), lan), session(host.session) {
+        rules.SetProvider(kNoPlayer);
+        session.On(0x010B, [this](PlayerId id, ByteReader& r) {
+            guests[id].ready = r.U8() != 0;
+            guests[id].reported = Now();
+            Elect();
+        });
+        session.On(0x010C, [this](PlayerId id, ByteReader& r) {
+            auto cmd = r.Str(256);
+            auto& g = guests[id];
+            if (r.Ok() && r.AtEnd() && Text(cmd) && cmd.starts_with("/") && Now() >= g.commandAt) {
+                g.commandAt = Now() + 0.25;
+                g.Emit(id, "playerCommand", cmd);
+            }
+        });
         session.authorizeApp = [this,pvp](uint16_t msg, PlayerId from, PlayerId to, auto bytes, Reliability rel) {
             if (msg == 0x0400 && (to >= kMaxPlayers || !guests[to].generation)) return false;
             const bool ok = rules.Allow(msg, from, to, bytes, rel, Now(), pvp);
@@ -74,6 +149,7 @@ struct Room {
             auto& guest = guests[p.id];
             guest = {};
             guest.generation = p.joinSeq;
+            if (session.accountPassword) guest.account = p.name;
             guest.name = Text(p.name) && p.name.size() <= 64 ? p.name : "Guest";
             const uint8_t version[] = {1};
             session.SendTo(p.id, 0x0109, version, Reliability::Reliable);
@@ -82,6 +158,7 @@ struct Room {
                 if (i != p.id && guests[i].generation && rules.Replay(i, w))
                     session.SendTo(p.id, server::kReplay, w.Span(), Reliability::Reliable);
             }
+            Announce(p.id);
             guest.Emit(p.id, "playerConnect");
         };
         session.onPlayerDropped = session.onPlayerLeft = [this](const PlayerInfo& p, const std::string&) {
@@ -89,6 +166,7 @@ struct Room {
             if (guest.generation) guest.Emit(p.id, "playerDisconnect");
             guest = {};
             rules.Drop(p.id);
+            Elect();
         };
     }
     void Update(PlayerId id) {
@@ -128,6 +206,10 @@ struct Room {
             if (!rules.SetHealth(id, static_cast<int>(hp), Now())) return;
             rules.TakeCorrection(id);  // 0x0108 below already carries the initial assignment
             Update(id);
+        } else if (verb == "weapon") {
+            if (!rules.Equip(id, arg)) return;
+            w.U8(5);
+            w.Str(arg);
         } else if (verb == "outfit") {
             size_t character, outfit;
             if (arg.size() > 64 || !characters::Find(arg, &character, &outfit) || g.outfit == arg) return;
@@ -139,6 +221,7 @@ struct Room {
         session.SendTo(id, 0x0108, w.Span(), Reliability::Reliable);
     }
     void Flush() {
+        Elect();
         for (PlayerId i=1; i<kMaxPlayers; ++i) {
             if (!guests[i].generation) continue;
             const auto d = rules.TakeDenial(i);
@@ -198,11 +281,19 @@ int main(int argc, char** argv) {
         else if (arg != "--port" || ++i == argc || !Number(argv[i], port) || port > 65535) return 2;
     }
     Room room(lan, pvp);
+    if (!room.LoadAccounts()) {
+        std::cerr << "Invalid or unreadable account registry" << std::endl;
+        return 2;
+    }
     if (!room.host.Start(static_cast<uint16_t>(port), 0)) {
         std::cerr << "Cannot start UDP host: " << room.session.LastError() << std::endl;
         return 1;
     }
     std::cout << R"({"v":1,"game":"mafia-de","port":)" << room.host.Port() << "}" << std::endl;
+    Discovery discovery;
+    if (!discovery.Open(lan, room.host.Port(), "mafia-de", "JustAddMP Free Ride",
+                        mc::GetGameInfo().modVersion, kMaxPlayers-1, "Free Ride"))
+        std::cerr << "Discovery unavailable. Use direct UDP join." << std::endl;
     // Avoid the default Windows sleep quantum on idle polls without changing
     // timer resolution for other applications on this machine.
     HANDLE timer = CreateWaitableTimerExW(nullptr, nullptr, CREATE_WAITABLE_TIMER_HIGH_RESOLUTION,
@@ -212,6 +303,7 @@ int main(int argc, char** argv) {
     while (Commands(room)) {
         room.host.Poll();
         room.Flush();
+        discovery.Poll(static_cast<int>(room.session.Players().size()) - 1);
         if (timer && SetWaitableTimer(timer, &due, 0, nullptr, nullptr, FALSE))
             WaitForSingleObject(timer, 20);
         else

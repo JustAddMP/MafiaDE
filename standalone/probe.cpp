@@ -14,11 +14,18 @@ int main(int argc, char** argv) {
     CHECK(argc == 2);
     const std::string address = std::string("127.0.0.1:") + argv[1];
     UdpTransport first, second;
-    Session a(first, NativeConfig("Driver")), b(second, NativeConfig("Rival"));
+    auto driver = NativeConfig("Driver"), rival = NativeConfig("Rival");
+    driver.password = std::string(64, 'a');
+    rival.password = std::string(64, 'b');
+    Session a(first, driver), b(second, rival);
     Lobby lobby;
     lobby.Attach(a);
     bool dedicated = false, message = false, health = false, outfit = false, replay = false, denied = false;
-    bool leaked = false;
+    bool leaked = false, weapon = false;
+    PlayerId provider = kNoPlayer;
+    b.On(0x010A, [&](PlayerId from, ByteReader& r) {
+        if (from == 0) provider = r.U8();
+    });
     a.On(0x0109, [&](PlayerId from, ByteReader& r) {
         dedicated = from == kHostPlayer && r.U8() == 1 && r.AtEnd();
     });
@@ -27,6 +34,7 @@ int main(int argc, char** argv) {
         switch (r.U8()) {
         case 1: message = r.Str(256) == "Welcome Driver" && r.AtEnd(); break;
         case 2: health = r.U8() == 90 && r.AtEnd(); break;
+        case 5: weapon = r.Str(32) == "rev_alf_a_v1" && r.AtEnd(); break;
         case 4: outfit = r.Str(64) == "tommy_suit" && r.AtEnd(); break;
         }
     });
@@ -48,9 +56,12 @@ int main(int argc, char** argv) {
         return ok();
     };
     CHECK(a.Join(address));
-    CHECK(until([&] { return dedicated && message && health && outfit && lobby.InGame(); }));
+    CHECK(until([&] { return dedicated && message && health && outfit && weapon && lobby.InGame(); }));
     CHECK(lobby.GameMode() == 0 && a.LocalId() == 1);
+    const uint8_t ready[] = {1};
+    CHECK(a.SendToHost(0x010B, ready, Reliability::Reliable));
     player_wire::PlayerState state;
+    state.weapon = "rev_alf_a_v1";
     state.health = 90;
     state.flags = player_wire::kInVehicle;
     state.vehId = 44;
@@ -61,11 +72,13 @@ int main(int argc, char** argv) {
     a.Flush();
     std::this_thread::sleep_for(std::chrono::milliseconds(100));
     CHECK(b.Join(address));
-    CHECK(until([&] { return replay; }));
+    CHECK(until([&] { return replay && provider == a.LocalId(); }));
     CHECK(b.Broadcast(0x0100, sample.Span(), Reliability::Unreliable));
     CHECK(until([&] { return denied; }));
     CHECK(!leaked);
+    CHECK(b.SendToHost(0x010B, ready, Reliability::Reliable));
     a.Leave();
+    CHECK(until([&] { return provider == b.LocalId(); }));
     b.Leave();
     std::puts("PASS native SDK commands, lobby, late join and seat correction");
 }

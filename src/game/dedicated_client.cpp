@@ -6,6 +6,9 @@
 #include "game/player_sync.h"
 #include "game/world_provider.h"
 #include "render/overlay.h"
+#include "dll/coop_ui.h"
+#include "dll/ui_input.h"
+#include <windows.h>
 
 #include <algorithm>
 #include <chrono>
@@ -30,7 +33,42 @@ bool _dedicated = false;
 world_sync::Election _election;
 float _presenceIn = 0;
 bool _inWorld = false;
-std::string _model;
+std::string _model, _weapon, _command;
+bool _typing = false, _keyDown = false;
+
+void CommandInput(net::Session& session) {
+    DWORD pid = 0;
+    GetWindowThreadProcessId(GetForegroundWindow(), &pid);
+    const bool focused = pid == GetCurrentProcessId() && !CoopUi::PanelOpen();
+    const bool down = focused && (GetAsyncKeyState(VK_F6) & 0x8000);
+    if (down && !_keyDown && !_typing && !ui_input::Blocking()) {
+        _typing = true;
+        _command = "/";
+        ui_input::SetCapture(true);
+    }
+    _keyDown = down;
+    if (!_typing) return;
+    bool close = !focused;
+    ui_input::Event e;
+    while (!close && ui_input::PopEvent(&e)) {
+        if (e.type == ui_input::Event::Key) {
+            if (e.code == VK_ESCAPE) close = true;
+            if (e.code == VK_BACK && _command.size() > 1) _command.pop_back();
+            if (e.code == VK_RETURN) {
+                net::ByteWriter w;
+                w.Str(_command);
+                if (_command.size() > 1) session.SendToHost(0x010C, w.Span(), net::Reliability::Reliable);
+                close = true;
+            }
+        } else if (e.type == ui_input::Event::Char && e.code >= 32 && e.code < 127 && _command.size() < 128) {
+            _command.push_back(static_cast<char>(e.code));
+        }
+    }
+    if (close) {
+        _typing = false;
+        if (!CoopUi::PanelOpen()) ui_input::SetCapture(false);
+    }
+}
 int _health = -1;
 uint64_t _revision = 0;
 
@@ -62,6 +100,13 @@ void OnCommand(net::PlayerId from, net::ByteReader& r) {
         ++_revision;
         break;
     }
+    case 5: {
+        auto weapon = r.Str(32);
+        if (!r.Ok() || !r.AtEnd() || (weapon != "p_mast_a_v1" && weapon != "rev_alf_a_v1" &&
+            weapon != "smg_trench_a_v1" && weapon != "sg_barker_a_v1")) return;
+        _weapon = weapon;
+        break;
+    }
     case 4: {
         auto model = r.Str(96);
         if (!r.Ok() || !r.AtEnd() || !characters::Find(model, nullptr, nullptr) || model == _model) return;
@@ -75,11 +120,13 @@ void OnCommand(net::PlayerId from, net::ByteReader& r) {
 
 void GameTick(lua_State* L, float) {
     int health;
+    std::string weapon;
     uint64_t revision;
     {
         std::lock_guard lock(_mu);
         if (!_dedicated) return;
         health = _health;
+        weapon = _weapon;
         revision = _revision;
     }
     const int top = lua::GetTop(L);
@@ -97,10 +144,12 @@ void GameTick(lua_State* L, float) {
             lua::GetField(L, -1, "DedicatedTick");
         }
         if (lua::PushNumber(L, static_cast<float>(health))) {
-            if (!lua::PCall(L, 1, 1, &err)) {
+            lua::PushString(L, weapon);
+            if (!lua::PCall(L, 2, 1, &err)) {
                 lua::ReportError("dedicated", "tick", err);
-            } else if (health >= 0 && lua::ToNumber(L, -1) == 1) {
+            } else if (lua::ToNumber(L, -1) == 1) {
                 std::lock_guard lock(_mu);
+                if (_weapon == weapon) _weapon.clear();
                 if (revision == _revision) _health = -1;
             }
         }
@@ -132,6 +181,7 @@ void Attach(net::Session& session, Refresh refresh) {
 
 void Tick(net::Session& session, float dt) {
     if (!_election.Dedicated() || !session.IsActive()) return;
+    CommandInput(session);
     const bool inWorld = PlayerSync::InWorld() && PlayerSync::SaveId().starts_with("freeroam");
     _presenceIn -= dt;
     if (_presenceIn > 0 && inWorld == _inWorld) return;
@@ -154,6 +204,9 @@ void Reset() {
     std::lock_guard lock(_mu);
     _dedicated = false;
     _model.clear();
+    _weapon.clear();
+    if (_typing && !CoopUi::PanelOpen()) ui_input::SetCapture(false);
+    _typing = false;
     _health = -1;
     ++_revision;
 }
@@ -164,6 +217,7 @@ std::string Model() {
 }
 
 std::string Notice(float width, float px) {
+    if (_typing) return _command + "_";
     const auto now = Clock::now();
     if (now >= _until) {
         if (_messages.empty() || !PlayerSync::InWorld()) return {};

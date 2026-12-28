@@ -55,6 +55,13 @@ bool Rules::SetHealth(PlayerId id, int hp, double now) {
     return true;
 }
 
+bool Rules::Equip(PlayerId id, const std::string& weapon) {
+    if (id >= kMaxPlayers || (weapon != "p_mast_a_v1" && weapon != "rev_alf_a_v1" &&
+        weapon != "smg_trench_a_v1" && weapon != "sg_barker_a_v1")) return false;
+    peers_[id].equipped = weapon;
+    return true;
+}
+
 void Rules::Drop(PlayerId id) {
     if (id >= kMaxPlayers) return;
     peers_[id] = {};
@@ -75,6 +82,7 @@ bool Rules::Sample(PlayerId from, std::span<const uint8_t> data, double now, boo
     uint32_t stamp = 0;
     auto& p = peers_[from];
     if (!player_wire::Read(r, s, stamp) || !r.AtEnd() || s.mode > 3 || (s.flags & 128)) return false;
+    if (!p.equipped.empty() && !s.weapon.empty() && s.weapon != p.equipped) return false;
     if (!p.state.empty() && static_cast<int32_t>(stamp - p.stamp) <= 0) return false;
     const bool car = (s.flags & player_wire::kInVehicle) != 0;
     if (car && (s.keyOwner >= kMaxPlayers || !s.vehId || s.model.empty() || (s.seat > 3 && s.seat != 9)))
@@ -203,7 +211,7 @@ bool Rules::Hit(PlayerId from, PlayerId target, ByteReader& r, bool friendlyFire
     if (!r.Ok() || !r.AtEnd() || !(amount > 0 && amount <= 1000) ||
         !player_wire::InRange(direction, 3, player_wire::kMaxCoord) || npc > 1) return false;
     if (npc) {
-        if (from != kHostPlayer) return false;
+        if (from != provider_) return false;
     } else {
         if (!friendlyFire || world_.Health(from) <= 0 || world_.Health(target) <= 0) return false;
         const auto& a = world_.Find(from)->position;
@@ -257,7 +265,7 @@ bool Rules::Allow(uint16_t msg, PlayerId from, PlayerId target, std::span<const 
     case 0x0241: {
         boom::CarBlast m;
         if (!all || !reliable || !boom::ReadCarBlast(r, m) || !r.AtEnd()) return false;
-        if (m.what == boom::CarWhat::Traffic) return host;
+        if (m.what == boom::CarWhat::Traffic) return from == provider_;
         const auto& k = m.key;
         if (k.size() < 3 || k[0] < '0' || k[0] >= '0' + kMaxPlayers || k[1] != ':') return false;
         uint32_t guid = 0;
@@ -300,7 +308,7 @@ bool Rules::Allow(uint16_t msg, PlayerId from, PlayerId target, std::span<const 
             if (!car_damage::Read(data.data(), data.size(), u)) return false;
             ref = u.ref;
         }
-        PlayerId authority = kHostPlayer;
+        PlayerId authority = provider_;
         if (ref.kind == car_damage::CarRef::kPlayer) {
             if (ref.owner >= kMaxPlayers || !ref.id) return false;
             authority = msg == 0x0253 ? ref.owner : Driver(Key(ref.owner, ref.id));
@@ -309,16 +317,23 @@ bool Rules::Allow(uint16_t msg, PlayerId from, PlayerId target, std::span<const 
     }
     case 0x0400: return reliable && Hit(from, target, r, friendlyFire, now);
     // Guest reports and requests go only to the server. Existing handlers validate their game-specific bodies.
-    case 0x0205: case 0x0207: case 0x0209: case 0x0223: case 0x0230: case 0x0233: case 0x0271:
-    case 0x0284: case 0x0410: return !host && target == kHostPlayer && reliable;
+    case 0x0205: case 0x0207: case 0x0209:
+        return provider_ == kHostPlayer && !host && target == kHostPlayer && reliable;
+    case 0x0223: case 0x0230: case 0x0233: case 0x0271:
+    case 0x0284: case 0x0410: return provider_ < kMaxPlayers && from != provider_ && target == provider_ && reliable;
+    case 0x010B: return !host && target == kHostPlayer && reliable && data.size() == 1 && data[0] <= 1;
+    case 0x010C: case 0x010D: return !host && target == kHostPlayer && reliable && data.size() <= 260;
+    case 0x010A: case 0x010E: return host && !all && reliable;
     case 0x0104: case kReplay: case kSeatDenied: case kCorrection:
     case 0x0108: case 0x0109: return host && !all && reliable;
     // Mission, world, NPCs, traffic, doors, police, items and pedestrians originate on the host.
-    case 0x0200: case 0x0201: case 0x0202: case 0x0203: case 0x0206: case 0x0208:
+    case 0x0201: case 0x0202: case 0x0203: case 0x0206: case 0x0208:
+        return host && provider_ == kHostPlayer;
+    case 0x0200:
     case 0x0211: case 0x0212: case 0x0213: case 0x0214:
     case 0x0220: case 0x0221: case 0x0222: case 0x0228: case 0x0231: case 0x0232:
     case 0x0262: case 0x0270: case 0x0272: case 0x0280: case 0x0281: case 0x0282: case 0x0283:
-        return host;
+        return from == provider_;
     default: return false;
     }
 }
