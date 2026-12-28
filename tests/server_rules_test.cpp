@@ -166,8 +166,16 @@ int main() {
     Write(solo, walk, 400);
     CHECK(rules.Allow(0x0100, 0, kAllPlayers, solo.Span(), U, 2, true, true));
     CHECK(rules.State().Find(0)->position[0] == 5000 && !rules.TakeCorrection(0).flags);
+    const uint8_t route[7]{};
+    CHECK(!rules.Allow(0x0229, 1, 0, route, R, 8, true));
     rules.Dedicated(true);
+    CHECK(rules.Allow(0x0229, 1, 0, route, R, 8, true));
+    CHECK(!rules.Allow(0x0229, 1, 0, route, U, 8, true));
+    CHECK(!rules.Allow(0x0229, 1, 0, {}, R, 8, true));
+    CHECK(!rules.Allow(0x0229, 1, 2, route, R, 8, true));
+    CHECK(!rules.Allow(0x0229, 0, 0, route, R, 8, true));
     rules.SetProvider(3);
+    CHECK(!rules.Allow(0x0229, 1, 0, route, R, 8, true));
     CHECK(!rules.Allow(0x0200, 3, kAllPlayers, {}, R, 8, true));
     CHECK(rules.Allow(0x0200, 0, kAllPlayers, {}, R, 8, true));
     CHECK(rules.SetHealth(3, 40, 9));

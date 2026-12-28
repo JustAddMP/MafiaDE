@@ -348,6 +348,8 @@ bool Rules::Allow(uint16_t msg, PlayerId from, PlayerId target, std::span<const 
     // Guest reports and requests go only to the server. Existing handlers validate their game-specific bodies.
     case 0x0205: case 0x0207: case 0x0209:
         return !dedicated_ && provider_ == kHostPlayer && !host && target == kHostPlayer && reliable;
+    case 0x0229: // Guest requests a simulated route car from the dedicated authority.
+        return dedicated_ && provider_ == kHostPlayer && !host && target == kHostPlayer && reliable && data.size() == 7;
     case 0x0223: case 0x0230: case 0x0233: case 0x0271:
     case 0x0284: case 0x0410: return provider_ < kMaxPlayers && from != provider_ && target == provider_ && reliable;
     case 0x010B: return !host && target == kHostPlayer && reliable && data.size() == 1 && data[0] <= 1;
