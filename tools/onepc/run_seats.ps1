@@ -52,9 +52,13 @@ foreach ($driver in 0,1) {
         Say "bike rider $driver cycle $k"
         if ($k -eq 1) { Lua $driver "$PSScriptRoot\bike_spawn.lua" | Out-Null }
         else {
-            Lua $driver -code "local b=MafiaCoop.tbike.ent; assert(IsObjectValid(b)); game.game:GetActivePlayer():GetOnVehicle(b,1,false,'WALK'); return 'mount'" | Out-Null
+            # Scripted GetOnVehicle can return successfully without remounting a parked bike.
+            $sent = Keys $driver @("E") 300
+            if ($sent -notlike "sent *") { throw $sent }
         }
         Check-Replica $driver 0
+        $mounted = Lua $driver -code "local m=MafiaCoop; return (m.my and m.my.c and m.my.c.ent == m.tbike.ent) and 'same bike' or 'wrong vehicle'"
+        if ($mounted -notmatch 'same bike') { throw "Bike identity check failed: $mounted" }
         if ($k -eq 1) { Start-Sleep $HoldSeconds } else { Start-Sleep 6 }
         Check-Replica $driver 0
         Leave-Ride $driver
