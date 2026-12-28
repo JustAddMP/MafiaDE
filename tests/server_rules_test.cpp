@@ -168,7 +168,12 @@ int main() {
     CHECK(rules.State().Find(0)->position[0] == 5000 && !rules.TakeCorrection(0).flags);
     const uint8_t route[7]{};
     CHECK(!rules.Allow(0x0229, 1, 0, route, R, 8, true));
+    CHECK(!rules.Allow(0x0244, 0, 1, {}, R, 8, true));
     rules.Dedicated(true);
+    CHECK(rules.Allow(0x0244, 0, 1, {}, R, 8, true));
+    CHECK(!rules.Allow(0x0244, 0, kAllPlayers, {}, R, 8, true));
+    CHECK(!rules.Allow(0x0244, 0, 1, {}, U, 8, true));
+    CHECK(!rules.Allow(0x0244, 1, 0, {}, R, 8, true));
     CHECK(rules.Allow(0x0229, 1, 0, route, R, 8, true));
     CHECK(!rules.Allow(0x0229, 1, 0, route, U, 8, true));
     CHECK(!rules.Allow(0x0229, 1, 0, {}, R, 8, true));
@@ -198,6 +203,78 @@ int main() {
     CHECK(sample(3, 2, walk, 1.1));
     CHECK(hit(3, 1, 1, 0));
     CHECK(!hit(3, 1, 1, 0));
+    server::Rules arena;
+    arena.Dedicated(true);
+    uint32_t clock = 1000;
+    auto place = [&](PlayerId id, double now, float x, uint8_t shots = 0,
+                     const char* weapon = "rev_alf_a_v1", uint8_t hp = 100) {
+        PlayerState state;
+        state.health = hp;
+        state.weapon = weapon;
+        state.pos[0] = x;
+        state.shots = shots;
+        ByteWriter encoded;
+        Write(encoded, state, ++clock);
+        return arena.Allow(0x0100, id, kAllPlayers, encoded.Span(), U, now, true);
+    };
+    const RequestTiming delayed{true, true, 50, 100, 0};
+    auto strike = [&](double now, RequestTiming timing, uint8_t kind = 0, float dx = 1.0f) {
+        ByteWriter report;
+        report.U8(2); report.F32(1); report.U8(kind); report.U8(0); report.U32(0);
+        report.F32(dx); report.F32(0); report.F32(0); report.U8(0); report.U32(0);
+        return arena.Allow(0x0400, 1, 2, report.Span(), R, now, true, false, timing);
+    };
+    // At arrival the target is outside gun range. At the measured round
+    // trip it was 149 m away, between two accepted states.
+    CHECK(place(2, 9.85, 147));
+    CHECK(place(2, 9.95, 151));
+    CHECK(place(1, 9.99, 0));
+    CHECK(!strike(10, {true, true, 50, 0, 0}));
+    CHECK(!strike(10, {true, false, 0, 100, 0}));
+    CHECK(!strike(10, {true, true, 351, 100, 0}));
+    CHECK(!strike(10, {true, true, -76, 100, 0}));
+    CHECK(!strike(10, {true, true, 50, 100, 251}));
+    CHECK(!strike(10, delayed, 0, -1));
+    CHECK(!strike(10, delayed, 0, 0));
+    CHECK(!place(2, 9.99, 500)); // rejected samples never enter history
+    CHECK(strike(10, delayed));
+    CHECK(arena.State().Health(2) == 99);
+    CHECK(!strike(10.2, {true, true, 200, 600, 0})); // at most 150 ms
+    CHECK(!strike(11, delayed)); // stale authority
+    arena.Drop(2);
+    CHECK(place(2, 11.97, 3) && place(1, 11.98, 0));
+    CHECK(!strike(12, delayed, 3)); // previous occupant's history is gone
+    CHECK(!strike(12, {true, true, 80, 10, 0}, 3)); // delayed reliable copy from the old life
+    CHECK(place(2, 12.04, 3) && place(2, 12.11, 5));
+    CHECK(strike(12.12, delayed, 3)); // 3 m then, 5 m now
+    CHECK(!strike(12.13, delayed, 3));
+    CHECK(arena.SetHealth(2, 0, 12.25) && arena.SetHealth(2, 100, 12.30));
+    CHECK(place(2, 12.32, 3) && place(1, 12.32, 0));
+    CHECK(!strike(12.34, delayed, 3)); // no rewind into a prior life
+    arena.Drop(1);
+    arena.Drop(2);
+    CHECK(!arena.SetAmmo(kNoPlayer, 4) && !arena.SetAmmo(1, -2));
+    CHECK(arena.Ammo(1) == -1 && arena.SetAmmo(1, 5));
+    CHECK(place(1, 20, 0, 254) && place(2, 20, 4));
+    CHECK(arena.Ammo(1) == 5); // baseline, not 254 spent shots
+    CHECK(!place(1, 20.01, 500, 255) && arena.Ammo(1) == 5);
+    CHECK(place(1, 20.02, 0, 0) && arena.Ammo(1) == 3); // wrap, two misses
+    CHECK(place(1, 20.5, 0, 0) && place(2, 20.5, 4));
+    CHECK(strike(20.51, {}) && arena.Ammo(1) == 2); // hit arrives first
+    CHECK(place(1, 20.52, 0, 1) && arena.Ammo(1) == 2);
+    CHECK(place(1, 20.56, 0, 2) && arena.Ammo(1) == 1); // state arrives first
+    CHECK(strike(20.57, {}) && arena.Ammo(1) == 1);
+    CHECK(arena.Equip(1, "p_mast_a_v1"));
+    CHECK(place(1, 20.6, 0, 2, "p_mast_a_v1") && arena.Ammo(1) == 1);
+    CHECK(place(1, 20.65, 0, 3, "p_mast_a_v1") && arena.Ammo(1) == 0);
+    CHECK(strike(20.66, {})); // the last paid round can still land
+    CHECK(!strike(20.72, {}));
+    CHECK(arena.Equip(1, "rev_alf_a_v1"));
+    CHECK(place(1, 20.73, 0, 4) && !strike(20.74, {}));
+    CHECK(arena.SetAmmo(1, 2) && arena.Ammo(1) == 2);
+    CHECK(place(1, 20.75, 0, 4) && arena.Ammo(1) == 2);
+    arena.Drop(1);
+    CHECK(arena.Ammo(1) == -1);
     std::puts("server rules passed");
     return 0;
 }

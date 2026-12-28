@@ -44,9 +44,94 @@ static uint64_t Key(PlayerId owner, uint32_t guid) {
     return (uint64_t(owner) << 32) | guid;
 }
 
+void Rules::History::Record(double now, const std::array<float, 3>& position) {
+    if (count) {
+        auto& previous = points[(next + points.size() - 1) % points.size()];
+        if (now == previous.at) {
+            previous.position = position;
+            return;
+        }
+        if (now < previous.at || now - previous.at > 0.25) count = 0;
+    }
+    points[next] = {now, position};
+    next = (next + 1) % points.size();
+    count = std::min(count + 1, points.size());
+}
+
+bool Rules::History::At(double then, std::array<float, 3>& out) const {
+    const Point* newer = nullptr;
+    for (size_t i = 0; i < count; ++i) {
+        const auto& sample = points[(next + points.size() - i - 1) % points.size()];
+        if (sample.at <= then) {
+            if (!newer) {
+                out = sample.position;
+                return then - sample.at <= 0.25;
+            }
+            const float t = static_cast<float>((then - sample.at) / (newer->at - sample.at));
+            for (size_t k = 0; k < out.size(); ++k)
+                out[k] = std::lerp(sample.position[k], newer->position[k], t);
+            return true;
+        }
+        newer = &sample;
+    }
+    return false; // predates this connection, life or continuous movement segment
+}
+
+bool Rules::SetAmmo(PlayerId id, int rounds) {
+    if (id >= kMaxPlayers || rounds < -1) return false;
+    auto& p = peers_[id];
+    p.rounds = rounds;
+    p.reported.clear();
+    p.prepaid.clear();
+    return true;
+}
+
+int Rules::Ammo(PlayerId id) const {
+    return id < kMaxPlayers ? peers_[id].rounds : -1;
+}
+
+void Rules::Peer::ExpireShots(double now) {
+    // Reliable damage reports and unreliable state can arrive in either order.
+    // Unmatched reported shots expire as misses. Prepaid hits never refund.
+    while (!reported.empty() && now - reported.front() > 0.35) reported.pop_front();
+    while (!prepaid.empty() && now - prepaid.front() > 0.35) prepaid.pop_front();
+}
+
+void Rules::Peer::ObserveShots(uint8_t counter, const std::string& weapon, double now) {
+    int delta = state.empty() ? 0 : static_cast<uint8_t>(counter - shotCounter);
+    shotCounter = counter;
+    if (rounds < 0) return;
+    ExpireShots(now);
+    if (weapon != drawn) reported.clear();
+    while (delta && !prepaid.empty()) {
+        prepaid.pop_front();
+        --delta;
+    }
+    const int paid = std::min(rounds, delta);
+    rounds -= paid;
+    // The dedicated fire interval allows at most eleven hits in this window.
+    if (!weapon.empty())
+        for (int i = 0; i < paid && reported.size() < 12; ++i) reported.push_back(now);
+}
+
+bool Rules::Peer::SpendShot(double now) {
+    if (rounds < 0) return true;
+    ExpireShots(now);
+    if (!reported.empty()) {
+        reported.pop_front();
+        return true;
+    }
+    if (!rounds || prepaid.size() >= 12) return false;
+    --rounds;
+    prepaid.push_back(now);
+    return true;
+}
+
 bool Rules::SetHealth(PlayerId id, int hp, double now) {
+    const bool alive = world_.Health(id) > 0;
     if (hp < 0 || hp > 100 || !std::isfinite(now) || !world_.Connect(id) || !world_.SetHealth(id, hp)) return false;
     auto& p = peers_[id];
+    if (!alive || !hp) p.history.count = 0;
     p.adminUntil = now + 0.6;
     p.damageUntil = p.downUntil = 0;
     const auto& pos = world_.Find(id)->position;
@@ -65,6 +150,7 @@ std::string Rules::TakeWeaponCorrection(PlayerId id) {
 bool Rules::Equip(PlayerId id, const std::string& weapon) {
     if (id >= kMaxPlayers || (weapon != "p_mast_a_v1" && weapon != "rev_alf_a_v1" &&
         weapon != "smg_trench_a_v1" && weapon != "sg_barker_a_v1")) return false;
+    if (peers_[id].equipped != weapon) peers_[id].reported.clear();
     peers_[id].equipped = weapon;
     peers_[id].reselect.clear();
     return true;
@@ -178,10 +264,15 @@ bool Rules::Sample(PlayerId from, std::span<const uint8_t> data, double now, boo
     if (!privateSession && from != kHostPlayer && !s.health && (!prior || prior->health || p.downUntil == 0))
         p.downUntil = now + 4.5;
     if (s.health) p.downUntil = 0;
+    if (!prior || !prior->health || !s.health || (snap && !privateSession) ||
+        (privateSession && std::hypot(incoming[0] - prior->position[0], incoming[1] - prior->position[1],
+                                     incoming[2] - prior->position[2]) > 20.0)) p.history.count = 0;
+    if (s.health) p.history.Record(now, incoming);
     world_ = draft;
     p.candidateAt = -1;
     p.correction = {};
     p.denied = {};
+    p.ObserveShots(s.shots, s.weapon, now);
     p.state.assign(data.begin(), data.end());
     p.drawn = s.weapon;
     p.reselect.clear();
@@ -219,7 +310,8 @@ bool Rules::Replay(PlayerId id, ByteWriter& out) const {
     return true;
 }
 
-bool Rules::Hit(PlayerId from, PlayerId target, ByteReader& r, bool friendlyFire, double now) {
+bool Rules::Hit(PlayerId from, PlayerId target, ByteReader& r, bool friendlyFire, double now,
+                const RequestTiming& timing) {
     if (target >= kMaxPlayers || target == from || r.U8() != target) return false;
     const float amount = r.F32();
     const auto kind = r.U8();
@@ -234,22 +326,56 @@ bool Rules::Hit(PlayerId from, PlayerId target, ByteReader& r, bool friendlyFire
     } else {
         if (!friendlyFire || world_.Health(from) <= 0 || world_.Health(target) <= 0) return false;
         const auto& a = world_.Find(from)->position;
-        const auto& b = world_.Find(target)->position;
+        auto b = world_.Find(target)->position;
+        const bool direct = kind == 0 || kind == 3;
+        if (timing.remote && direct) {
+            if (!std::isfinite(timing.rttMs) || !std::isfinite(timing.queuedMs) ||
+                timing.rttMs < 0 || timing.queuedMs < 0 || timing.queuedMs > 250 ||
+                (timing.stamped && (timing.ageMs < -75 || timing.ageMs > 350))) return false;
+            // The attacker's accepted samples travel with the shot. The target
+            // made a round trip via the attacker. Only the host's RTT estimate
+            // sets this window, never a requested client timestamp.
+            const double rewind = timing.stamped ? std::min(0.150, timing.rttMs / 1000.0) : 0;
+            const auto& attacker = peers_[from];
+            const auto& victim = peers_[target];
+            if (!attacker.history.count || now < attacker.accepted || now < victim.accepted ||
+                now - attacker.accepted > 0.250 || now - victim.accepted > 0.250) return false;
+            // A delayed reliable report must not land on a replacement player
+            // or another life even when the measured round trip is short.
+            if (timing.stamped && timing.ageMs > rewind * 1000 &&
+                !victim.history.At(now - timing.ageMs / 1000.0, b)) return false;
+            if (!victim.history.At(now - rewind, b)) return false;
+        }
         double d2 = 0;
         for (int i = 0; i < 3; ++i) d2 += (a[i] - b[i]) * (a[i] - b[i]);
         if (d2 > 300 * 300) return false;
+        if (timing.remote && direct) {
+            const double length = std::hypot(direction[0], direction[1], direction[2]);
+            if (length < 0.98 || length > 1.02) return false;
+            double along = 0;
+            for (int i = 0; i < 3; ++i) along += direction[i] * (b[i] - a[i]) / length;
+            // The game reports a direction to the puppet, not a muzzle ray.
+            // Allow a close-range overlap and pose/vehicle prediction error.
+            if (d2 > 2.25 && (along <= 0 || d2 - along * along > 6.25 + 0.01 * d2)) return false;
+            if (d2 > (kind == 3 ? 16 : 22500)) return false;
+        }
         if (dedicated_) {
             if (!world_.Find(from)->positioned || !world_.Find(target)->positioned) return false;
-            if (kind == 3 && d2 > 4 * 4) return false;  // melee
+            if (kind == 3) {
+                if (d2 > 4 * 4 || now < peers_[from].nextMelee) return false;
+                peers_[from].nextMelee = now + 0.2;
+            }
             if (kind == 0) {
                 auto& shooter = peers_[from];
                 if (shooter.drawn.empty() || d2 > 150 * 150 || now < shooter.nextShot ||
                     (!shooter.equipped.empty() && shooter.drawn != shooter.equipped)) return false;
+                if (!shooter.SpendShot(now)) return false;
                 shooter.nextShot = now + 0.035;
             }
         }
     }
     if (!world_.Damage(target, static_cast<int>(std::ceil(amount)))) return false;
+    if (!world_.Health(target)) peers_[target].history.count = 0;
     // An NPC replica may have already hit the player locally. Leave its reconciliation to the native script.
     peers_[target].adminUntil = 0;
     if (!npc) peers_[target].damageUntil = now + 0.6;
@@ -257,9 +383,9 @@ bool Rules::Hit(PlayerId from, PlayerId target, ByteReader& r, bool friendlyFire
 }
 
 bool Rules::Allow(uint16_t msg, PlayerId from, PlayerId target, std::span<const uint8_t> data,
-                  Reliability rel, double now, bool friendlyFire, bool privateSession) {
+                  Reliability rel, double now, bool friendlyFire, bool privateSession, RequestTiming timing) {
     const bool host = from == kHostPlayer, all = target == kAllPlayers, reliable = rel == Reliability::Reliable;
-    if (from >= kMaxPlayers || (!all && target >= kMaxPlayers)) return false;
+    if (!std::isfinite(now) || from >= kMaxPlayers || (!all && target >= kMaxPlayers)) return false;
     ByteReader r(data);
     switch (msg) {
     case Lobby::kMsgState: case Lobby::kMsgStart: return host && all && reliable; // Core lobby state and start
@@ -287,6 +413,7 @@ bool Rules::Allow(uint16_t msg, PlayerId from, PlayerId target, std::span<const 
         peer_pause::Msg m;
         return all && reliable && peer_pause::Read(r, m) && r.AtEnd();
     }
+    case 0x0244: return dedicated_ && host && reliable && !all;
     case 0x0240: {
         boom::Explosion m;
         return all && reliable && boom::ReadExplosion(r, m) && r.AtEnd();
@@ -344,7 +471,7 @@ bool Rules::Allow(uint16_t msg, PlayerId from, PlayerId target, std::span<const 
         }
         return request ? target == authority && from != target : from == authority;
     }
-    case 0x0400: return reliable && Hit(from, target, r, friendlyFire, now);
+    case 0x0400: return reliable && Hit(from, target, r, friendlyFire, now, timing);
     // Guest reports and requests go only to the server. Existing handlers validate their game-specific bodies.
     case 0x0205: case 0x0207: case 0x0209:
         return !dedicated_ && provider_ == kHostPlayer && !host && target == kHostPlayer && reliable;
