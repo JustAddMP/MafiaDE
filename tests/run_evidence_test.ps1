@@ -16,7 +16,8 @@ $log = @"
 $files = @('guest-20261221-003000','host-20261220-235905','guest-20261220-235915',
            'guest-20261221-001000','guest-20261221-002000','guest-20261220-210000',
            'host-20261221-030000','guest-20261221-030100') |
-         ForEach-Object { [pscustomobject]@{ Name = "mafiacoop-$_.trace" } }
+         ForEach-Object { [pscustomobject]@{ Name = "mafiacoop-$_.trace"; Header = "1.0 H trace=1 role=$(($_ -split '-')[0])" } }
+$files += [pscustomobject]@{ Name = 'mafiacoop-guest-20261221-000101.trace'; Header = '1.1 H trace=1 role=host local=0' }
 $run = Get-RunTraces $log $files
 if ($run.GuestTraces.Count -ne 4 -or $run.GuestTraces[0].Name -ne 'mafiacoop-guest-20261220-235915.trace') {
     throw 'Incorrect guest selection'

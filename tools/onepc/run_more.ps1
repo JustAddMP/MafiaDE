@@ -89,16 +89,19 @@ if (Step "down") {
 }
 
 if (Step "rejoin") {
+  $leftBefore = Count "guest" "coop: leave requested"
+  $menuBefore = Count "guest" "out of the co-op world \(main menu\)"
   # leave: the pause CO-OP panel's LEAVE CO-OP (the guest's window in front: our panels take its pad)
   Front 1
   $rows = PanelRows "guest" "open pause"
   Say "guest pause panel: $(($rows | ForEach-Object { $_.label }) -join ' | ')"
   Say "guest leave: $(PickRow 'guest' $rows 'LEAVE CO-OP')"; Start-Sleep 5
-  Say "guest left: $(LogHas 'guest' 'coop: leave requested')"
+  if ((Count "guest" "coop: leave requested") -le $leftBefore) { throw "The guest did not leave this session." }
+  Say "guest left: True"
   # to the main menu (the game's own quit; its quit save is kept out until the menu is up)
   Say "guest to the main menu: $(Lua 1 -code "return tostring(pcall(game.hud.QuitToMainMenu, game.hud))")"
-  $polled = $false
-  for ($k = 0; $k -lt 40; $k++) { Start-Sleep 1; Front 1; if ((Count "guest" "out of the co-op world \(main menu\)") -gt 0 -or $k -ge 25) { break } }
+  for ($k = 0; $k -lt 40; $k++) { Start-Sleep 1; Front 1; if ((Count "guest" "out of the co-op world \(main menu\)") -gt $menuBefore) { break } }
+  if ($k -ge 40) { throw "No new main menu event after leaving." }
   Start-Sleep 5; Say (Shot 1 "27-guest-main-menu")
   # join again by IP: the box emptied (it holds the last address typed there, none after a --join start) and
   # 127.0.0.1 typed (core test input `text`), then CONNECT
@@ -106,7 +109,8 @@ if (Step "rejoin") {
   $rows = PanelRows "guest" ("open joinip`nwait 500`n" + ((1..24 | ForEach-Object { "key 0x08" }) -join "`n") + "`ntext 127.0.0.1")
   Say "guest join by IP: $(PickRow 'guest' $rows 'CONNECT')"
   for ($k = 0; $k -lt 20 -and (Count "guest" "handshake complete") -le $j0; $k++) { Start-Sleep 1 }
-  Say "guest connected again: $((Count 'guest' 'handshake complete') -gt $j0)"
+  if ((Count "guest" "handshake complete") -le $j0) { throw "No fresh guest handshake." }
+  Say "guest connected again: True"
   Front 1; Start-Sleep 2
   # the lobby shows JOIN GAME once the host's lobby state says he is in his game (the 05:33 run: READY = NO for the
   # first look 6 s after the connect): looked at again for up to 30 s
@@ -118,14 +122,15 @@ if (Step "rejoin") {
   }
   Say "guest lobby ($([int]((Get-Date) - $tj).TotalSeconds) s): $(($rows | ForEach-Object { $_.label }) -join ' | ')"
   $s0 = Count "guest" "menu: starting 'free_ride'"
+  $w0 = Count "guest" "local player in world"
   Say "guest join game: $(PickRow 'guest' $rows 'JOIN GAME')"
   for ($k = 0; $k -lt 15 -and (Count "guest" "menu: starting 'free_ride'") -le $s0; $k++) { Start-Sleep 1 }
   if ((Count "guest" "menu: starting 'free_ride'") -le $s0) {
     Say (Shot 1 "28-guest-no-join"); Say "the guest's main menu did not start the Free Ride: stop here (run_stop.ps1)"; exit 1
   }
   # its loading screen waits for a key (only now: the load is the Free Ride, never the story)
-  $w0 = Count "guest" "local player in world"
   for ($k = 0; $k -lt 12 -and (Count "guest" "local player in world") -le $w0; $k++) { Start-Sleep 7; if ((Count "guest" "local player in world") -le $w0) { Say (Keys 1 @("ENTER")) } }
+  if ((Count "guest" "local player in world") -le $w0) { throw "Guest did not enter Free Ride." }
   Say "guest in the world again: $((Count 'guest' 'local player in world') -gt $w0)"; Say (Fit 1)
   Start-Sleep 10; Both "29-guest-rejoined"
   # a minute together after the rejoin (each walks a little): the second session's foot.* numbers

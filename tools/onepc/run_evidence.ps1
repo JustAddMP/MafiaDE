@@ -13,7 +13,19 @@ function Get-RunTraces([string]$RunLog, [object[]]$Files) {
         if ($file.Name -notmatch '^mafiacoop-(host|guest)-(\d{8}-\d{6})\.trace$') { continue }
         $stamp = $Matches[2]
         if ($stamp -lt $start -or $stamp -gt $end) { continue }
-        if ($Matches[1] -eq 'host') {
+        $tag = $Matches[1]
+        # The log tag belongs to the process. After Leave, a guest may briefly
+        # run a private host before joining again. Only count actual guest sessions.
+        $header = if ($file -is [IO.FileInfo]) {
+            Get-Content -LiteralPath $file.FullName -TotalCount 1 -ErrorAction Stop
+        } else { $file.Header }
+        if ($header -notmatch '^\d+(?:\.\d+)? H .*\brole=(host|guest)\b') {
+            throw "Missing session role in $($file.Name)"
+        }
+        $role = $Matches[1]
+        if ($tag -eq 'guest' -and $role -eq 'host') { continue }
+        if ($role -ne $tag) { throw "Unexpected session role in $($file.Name)" }
+        if ($tag -eq 'host') {
             $hosts += $file
             $hostStamp = $stamp
         } else {
