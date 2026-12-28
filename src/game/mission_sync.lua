@@ -243,10 +243,6 @@ function MS.Activate(t, p)
     if M.now - (MS.spotT or 0) < 1 then return end
   end
   MS.activeKey = key
-  -- The quest moves the actor again after placing it at the save point.
-  -- Allow time for the server to confirm the new position before applying
-  -- corrections from the previous spawn. The server still checks every sample.
-  MS.activationWorld, MS.activationAt = M.inWorldAt, M.now
   local d = game.director
   MS.events[#MS.events + 1] = "AC " .. t.quest .. " " .. dash(t.cp)
   local good, avail = pcall(d.QuestIsAvailable, d, t.quest)
