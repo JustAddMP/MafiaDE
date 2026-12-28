@@ -1,5 +1,61 @@
 # One-PC in-game check (two instances, UDP loopback)
 
+For every run, set a fresh work folder before starting and keep the same
+PowerShell session for cleanup. Startup preserves existing backups and
+verifies the new copy against the original files before launching either game.
+
+```powershell
+$env:MC_ONEPC_WORK = Join-Path $env:TEMP ("mafiacoop-" + [guid]::NewGuid())
+```
+
+## Two guests on an existing dedicated server
+
+Use a matching Windows development build. This check takes keyboard focus,
+backs up saves, changes the shared video configuration to windowed 1280x720
+and starts the keeper and two game instances. Close any existing instances
+first. Check the screen strip settings below before running it.
+
+In one terminal, start the server from the repository root and leave it
+running. For an existing server, use its actual port. Use loopback with
+no account registry for this harness.
+
+```powershell
+.\out\MafiaServer.exe --port 27960
+```
+
+Wait for its JSON startup line showing the port. In a second Windows
+PowerShell terminal at the repository root, use a fresh backup directory.
+
+```powershell
+$env:MC_ONEPC_WORK = Join-Path $env:TEMP ("mafia-dedicated-" + [guid]::NewGuid().ToString("N"))
+powershell -NoProfile -ExecutionPolicy Bypass -File tools\onepc\run_start.ps1 -Dedicated -Port 27960
+```
+
+The script checks the loopback UDP listener and owning process, refuses
+existing backups or pending test commands, and verifies the backup before
+launch. Both clients join over UDP as Alpha and Bravo. Their log and input
+tags remain `host` and `guest` for compatibility with the helpers. Both are
+guests. Each client must show a fresh test marker, a successful handshake
+and the exact JOIN GAME (FREE RIDE) row. The script checks both Free Ride
+loads before sending loading-screen keys and reports success only after
+both clients log entry into the world. Dedicated mode rejects `-Chapter`
+and defaults to `-NetSim off`. Embedded host checks and trace comparisons
+assume the first game controls the room and are unsuitable for this run.
+
+After a launch or a partial startup failure, keep the same second terminal
+and `MC_ONEPC_WORK` for cleanup. Check that only the two test instances
+remain and that the verified backup is from this run. The existing stop
+script closes all Mafia DE instances, force-closes any still running after
+60 seconds, unmutes and restores the backup. Do not run it for a preflight
+failure before the keeper starts. Stop the separate server with Ctrl+C
+in its own terminal when finished.
+
+```powershell
+powershell -NoProfile -ExecutionPolicy Bypass -File tools\onepc\run_stop.ps1
+```
+
+## Embedded host and guest
+
 The scripted run for the 2026-10-20 fixes (docs/test-2026-10-20.md): both games on this PC, the host at the top of
 the test area and the guest below it, a co-op Free Ride, then the checks the two-PC test failed. Windows PowerShell,
 from the repo root, after `build.cmd`:

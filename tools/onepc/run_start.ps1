@@ -5,18 +5,50 @@
 # -Chapter: a lobby CHAPTER instead of the Free Ride (its name as the MODE row shows it, e.g. "TAXI": CHAPTER 2: TAXI,
 # mm_20_taxi from its own start save, never the player's story): the MODE row is stepped until it shows it, START only
 # then.
-param([string]$NetSim = "latency=8,jitter=2,loss=0,dup=0", [string]$Chapter = "")
+# -Dedicated: two guests on an existing loopback MafiaServer. Keep host/guest as helper tags.
+param([string]$NetSim = "latency=8,jitter=2,loss=0,dup=0", [string]$Chapter = "",
+      [switch]$Dedicated, [ValidateRange(1,65535)][int]$Port = 27960)
+if ($Dedicated) {
+  if ($Chapter) { throw "Dedicated rooms only support Free Ride." }
+  if (-not $PSBoundParameters.ContainsKey("NetSim")) { $NetSim = "off" }
+  $endpoint = @(Get-NetUDPEndpoint -LocalAddress 127.0.0.1 -LocalPort $Port -ErrorAction Stop)
+  if ($endpoint.Count -ne 1) { throw "Expected one UDP listener at 127.0.0.1:$Port." }
+  $server = Get-Process -Id $endpoint[0].OwningProcess -ErrorAction Stop
+  if ($server.ProcessName -ne "MafiaServer") { throw "The loopback port does not belong to MafiaServer." }
+} elseif ($PSBoundParameters.ContainsKey("Port")) {
+  throw "Use -Port with -Dedicated."
+}
 . "$PSScriptRoot\common.ps1"
 if (Games) { Write-Output "a game is already running: close it first"; exit 1 }
+if (Test-Path -LiteralPath "$Work\save-backup") { throw "Choose a fresh MC_ONEPC_WORK. An existing backup must be preserved." }
+if ($Dedicated) {
+  New-Item -ItemType Directory -Force "$Out\dev" -ErrorAction Stop | Out-Null
+  if (-not (Test-Path -LiteralPath "$GameDocs\Saves\videoconfig.cfg" -PathType Leaf)) { throw "Could not find the existing video configuration." }
+  foreach ($tag in "host", "guest") {
+    foreach ($extension in "input.txt", "in.lua") {
+      if (Test-Path -LiteralPath "$Out\dev\$tag.$extension") { throw "Pending dev commands for $tag. Refusing to start." }
+    }
+  }
+}
 Remove-Item "$Work\run.log", "$Work\keeper.stop" -ErrorAction SilentlyContinue
 Say "trace window start $(Get-Date -Format yyyyMMdd-HHmmss)"
 
 # 1. saves: a copy and its hashes (run_stop.ps1 puts back what differs and checks every hash)
 $bak = Join-Path $Work "save-backup"
-if (Test-Path $bak) { Remove-Item -Recurse -Force $bak }
-Copy-Item -Recurse $GameDocs $bak
+Copy-Item -Recurse -LiteralPath $GameDocs -Destination $bak -ErrorAction Stop
 Get-ChildItem -Recurse -File $bak | ForEach-Object { "{0} {1}" -f (Get-FileHash $_.FullName -Algorithm SHA256).Hash, $_.FullName.Substring($bak.Length) } |
-  Set-Content "$Work\save-hashes.txt"
+  Set-Content "$Work\save-hashes.txt" -ErrorAction Stop
+function Confirm-Backup {
+  $source = @(Get-ChildItem -LiteralPath $GameDocs -File -Recurse -ErrorAction Stop)
+  $manifest = @(Get-Content -LiteralPath "$Work\save-hashes.txt" -ErrorAction Stop)
+  if (!$source.Count -or $source.Count -ne $manifest.Count) { throw "Incomplete backup. Games not started." }
+  foreach ($file in $source) {
+    $rel = $file.FullName.Substring($GameDocs.TrimEnd('\').Length)
+    $hash = (Get-FileHash -LiteralPath $file.FullName -Algorithm SHA256 -ErrorAction Stop).Hash
+    if ($manifest -notcontains "$hash $rel") { throw "Backup verification failed for $rel." }
+  }
+}
+Confirm-Backup
 Say "saves backed up: $((Get-Content "$Work\save-hashes.txt").Count) files"
 
 # 2. the keeper first, so a window is moved / shrunk the moment it appears
@@ -34,14 +66,90 @@ function Launch([string]$role) {
   [IO.File]::WriteAllText("$GameDocs\Saves\videoconfig.cfg", "$AreaX $y 1280 720 0 0 0 0 0")
   $a = @("--log", $role, "--debug-overlay", "--test_input", "1", "--test_pad", "1", "--window-area", "$AreaX,$AreaR,$y")
   if ($NetSim -and $NetSim -ne "off") { $a += @("--net-sim", $NetSim) }
-  $a = if ($role -eq "host") { @("--host") + $a } else { @("--join", "127.0.0.1") + $a }
+  $a = if ($Dedicated) {
+    $name = if ($role -eq "host") { "Alpha" } else { "Bravo" }
+    @("--transport", "udp", "--join", "127.0.0.1:$Port", "--name", $name) + $a
+  } elseif ($role -eq "host") { @("--host") + $a } else { @("--join", "127.0.0.1") + $a }
   Start-Process -FilePath "$Out\MafiaCoop.exe" -ArgumentList $a -WorkingDirectory $Out | Out-Null
   Say "started $role"
 }
 function WaitWindow([int]$i) {
   for ($k = 0; $k -lt 120; $k++) { $h = GameWindow $i; if ($h -ne [IntPtr]::Zero) { break }; Start-Sleep -Milliseconds 250 }
+  if ($Dedicated -and $h -eq [IntPtr]::Zero) { throw "No window for client $i. Stop and restore the backup." }
   $r = Rect $h; Say "game $i window first seen at $($r.L),$($r.T)-$($r.R),$($r.B)"
   Start-Sleep 3; Say (Fit $i)
+}
+# A dedicated server is already in Free Ride. Neither client should host or start a lobby.
+function Confirm-DedicatedClient([int]$Index) {
+  $window = GameWindow $Index
+  if ($server.HasExited -or $window -eq [IntPtr]::Zero -or $window -ne $clientWindows[$Index]) {
+    throw "The server or client $Index window changed. Stop and restore the backup."
+  }
+}
+function Wait-DedicatedLog([string]$Tag, [string]$Pattern, [int]$Seconds) {
+  for ($k = 0; $k -lt $Seconds; $k++) {
+    if ($server.HasExited) { break }
+    if (LogHas $Tag $Pattern) { return }
+    Start-Sleep 1
+  }
+  throw "$Tag did not log '$Pattern'. Stop and restore the backup."
+}
+if ($Dedicated) {
+  $clientWindows = @{}
+  $tags = @("host", "guest")
+  foreach ($i in 0, 1) {
+    $tag = $tags[$i]
+    if ($server.HasExited -or @(Games).Count -ne $i) { throw "Unexpected process count before launching $tag." }
+    Launch $tag
+    WaitWindow $i
+    $clientWindows[$i] = GameWindow $i
+    # A newly executed marker avoids trusting an earlier run's handshake or world log.
+    $marker = "dedicated-$([guid]::NewGuid().ToString('N'))"
+    Set-Content -LiteralPath "$Out\dev\$tag.input.txt" -Value "log $marker" -ErrorAction Stop
+    Wait-DedicatedLog $tag $marker 90
+    Wait-DedicatedLog $tag "handshake complete, joined as player [1-7] " 90
+    Say "$tag connected to the dedicated server on UDP $Port"
+  }
+  Start-Sleep 8
+  foreach ($i in 0, 1) {
+    $tag = $tags[$i]
+    Confirm-DedicatedClient $i
+    Front $i
+    for ($k = 0; $k -lt 8; $k++) {
+      Confirm-DedicatedClient $i
+      if (LogHas $tag "first script tick|lobby panel opened|local player in world") { break }
+      Say (Keys $i @("ENTER"))
+      Start-Sleep 4
+    }
+    Wait-DedicatedLog $tag "first script tick" 15
+    Wait-DedicatedLog $tag "patched /gui/main_menu_main" 15
+    if (LogHas $tag "local player in world") { throw "$tag already entered a world before Join Game." }
+    $rows = PanelRows $tag "open lobby"
+    if (@($rows | Where-Object { $_.label -eq "JOIN GAME (FREE RIDE)" }).Count -ne 1) {
+      throw "No dedicated Free Ride join row for $tag. No load requested."
+    }
+    Confirm-DedicatedClient $i
+    # X invokes the lobby's Join Game action without navigating changing player rows.
+    Set-Content -LiteralPath "$Out\dev\$tag.input.txt" -Value "pad X" -ErrorAction Stop
+    Wait-DedicatedLog $tag "menu: starting 'free_ride'" 20
+    Say "$tag started loading Free Ride"
+  }
+  # No loading-screen Enter until both clients have confirmed their Free Ride request.
+  for ($k = 0; $k -lt 12; $k++) {
+    if ((LogHas "host" "local player in world") -and (LogHas "guest" "local player in world")) { break }
+    Start-Sleep 8
+    foreach ($i in 0, 1) {
+      Confirm-DedicatedClient $i
+      if (-not (LogHas $tags[$i] "local player in world")) { Say (Keys $i @("ENTER")) }
+    }
+  }
+  foreach ($i in 0, 1) {
+    Wait-DedicatedLog $tags[$i] "local player in world" 8
+    Confirm-DedicatedClient $i
+    Say (Fit $i)
+  }
+  Say "Both clients entered dedicated Free Ride."
+  return
 }
 Launch "host"; WaitWindow 0
 for ($k = 0; $k -lt 60 -and -not (LogHas "host" "hosting over"); $k++) { Start-Sleep 1 }
