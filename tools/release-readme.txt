@@ -1,14 +1,16 @@
-Mafia: Definitive Edition - Co-op (MafiaCoop) 0.17.1, pre-release
+Mafia: Definitive Edition - Co-op (MafiaCoop) 0.18.0, pre-release
 ==================================================================
 
-An unofficial, fan-made co-op mod: play Mafia: Definitive Edition together with friends. One small DLL, no separate
-server, Steam invites. This is a PRE-RELEASE: 0.17.1 was checked on one PC with two copies of the game, but it
-has NOT been tested on two PCs yet. Read "Known issues" below before you play.
+This build has passed offline checks. It has not been tested in the game.
+Back up saves and extract this zip into a fresh folder before testing.
+An automatic private session accepts no guests. Use the co-op menu to host or join.
+Set auto_host=0 in MafiaCoop.ini to disable the private session.
+Story and shared world simulation use a game host. For dedicated Free Ride,
+join a matching MafiaServer host over UDP and choose JOIN GAME.
 
 UPDATE FROM 0.17.0: in 0.17.0, a Free Ride host who died had his real story save overwritten. 0.17.1 fixes that.
 
-EVERYONE NEEDS 0.17.1: it cannot play with 0.17.0 or older. A player with another version is turned away
-with "version mismatch ... Both players need the same MafiaCoop version."
+Everyone in a session needs the same 0.18.0 build, including a dedicated server.
 
 Contents of this zip
   MafiaCoop.exe          the launcher: starts the game with co-op
@@ -110,10 +112,8 @@ MafiaCoop.exe keeps working either way. In this mode the launcher's game version
 
 KNOWN ISSUES
 ------------
-- 0.17.1 is NOT yet tested on two PCs. It was checked on one PC with two copies of the game: the host's traffic,
-  pedestrians and enemies on the friend's game, the friend's own traffic and pedestrians switched off, the leash
-  countdown and pull, driving and riding along together, leaving and rejoining, and the session logs. Please send
-  your logs (see PROBLEMS at the end).
+- Solo save behaviour, seat exits, scripted teleports and dedicated respawns
+  still need live checks. Report issues with logs from all players.
 - When the game keeps throwing a player's copy off its motorbike, the copy is put on the saddle for the rest of
   the ride. A copy sitting in a car's front seat is occasionally thrown out. Once, the host's world reloaded after
   he got into a taxi. After a rejoin the lobby shows READY instead of JOIN GAME for a few seconds.

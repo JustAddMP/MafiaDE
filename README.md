@@ -8,7 +8,7 @@ mission cars are not doubled. Since 0.17.0 the host's game runs the whole world 
 pedestrians and enemies (a friend's game shows copies of them and makes none of its own); a friend who goes more than
 400 m from the host is counted down and brought back beside him.
 
-## Development build 0.18.0
+## Pre-release 0.18.0
 
 [Native Free Ride server](standalone/README.md) supports three UDP guests and optional
 JavaScript or TypeScript plugins. The server runs without a game installation.
@@ -21,14 +21,15 @@ without a private session. Everyone in a shared session needs the same build and
 
 The server checks local and guest player updates before relay, arbitrates seats, and sends accepted player
 appearance and state to newcomers. See [server rules and limits](docs/protocol.md#server-rules-in-0180).
-This development build still needs live game testing.
+This pre-release has passed offline checks. Live game testing is still pending.
 
 ## Download
 
-The current version is the **0.17.1 pre-release** (checked on one PC with two copies of the game, not yet tested
-on two PCs; **everyone needs 0.17.1**, it cannot play with 0.17.0): download `MafiaCoop-0.17.1.zip` from
-[Releases](https://github.com/JustAddMP/MafiaDE/releases), extract it anywhere and read its `README.txt` (requirements,
-how to play, known issues, uninstall). Changes per version: [CHANGELOG.md](CHANGELOG.md).
+**Everyone needs 0.18.0** to join a 0.18.0 session. Get
+[MafiaCoop-0.18.0.zip](https://github.com/JustAddMP/MafiaDE/releases/download/v0.18.0/MafiaCoop-0.18.0.zip)
+and extract it into a fresh folder. Read README.txt before playing. Only dedicated Free Ride hosts
+need [MafiaServer-0.18.0.zip](https://github.com/JustAddMP/MafiaDE/releases/download/v0.18.0/MafiaServer-0.18.0.zip).
+See the [changelog](CHANGELOG.md) or [previous pre-release](https://github.com/JustAddMP/MafiaDE/releases/tag/v0.17.1).
 
 ## What you need
 
@@ -61,8 +62,8 @@ those two files); it only ever deletes its own files.
 
 ## Known issues
 
-- 0.17.1 is a pre-release: the host-owns-the-world sync was checked on one PC with two copies of the game, not yet
-  on two PCs. See [CHANGELOG.md](CHANGELOG.md) for what the one-PC checks showed. **Update from 0.17.0:** in 0.17.0
+- Back up saves before testing 0.18.0. Movement corrections, seat exits and solo save handling
+  still need live checks. **Update from 0.17.0:** in 0.17.0
   a Free Ride host who died had his real story save written; 0.17.1 fixes that.
 - **The leash:** the streets only live around the host (Mafia brings the world to life around its own player only).
   From 300 m away from the host a friend sees a warning, beyond 400 m a 10 s countdown, then he is put back beside

@@ -3,17 +3,21 @@
 Mod versions of MafiaCoop (Mafia: Definitive Edition co-op). Everyone in a session needs the same version. Supported
 game: the Steam build 16502642 (exe CRC32 `BCE2C8EF`).
 
-## 0.18.0 (unreleased)
+## 0.18.0 (2026-12-28), pre-release, offline verification only
 
 - Start a private local server automatically unless an explicit session was requested or `auto_host=0`.
 - Check the game identity and build 1800 at join. Keep the existing menu for opening and joining shared sessions.
 - Validate both the host's and guests' state before relay. Arbitrate vehicle seats, damage routes, character
   changes and world authority on the server. Send accepted player baselines on join and reconnect.
 - Keep private solo saves and profile progression on the normal game path.
+- Offer a separate Free Ride server with three guest slots, native UDP clients and optional
+  JavaScript and TypeScript plugins. Story and shared ambient simulation require an embedded host.
+- Correct rejected movement and stale health reports. Large jumps require two consistent updates.
+  The engine still supplies physics, collision and healing information.
 
-## 0.17.2 (unreleased, local testing in progress)
+### Latency changes carried forward from the unpublished 0.17.2 build
 
-Both peers need build 1702. PlayerState v5 compresses vectors and sends fresh samples
+PlayerState v5 compresses vectors and sends fresh samples
 at up to 120 Hz with immediate action updates. UDP receives and acknowledges packets
 between frames. Driving correction adapts to speed, and nearby traffic goes first.
 Fallback shot and melee tests interpolate up to 25 ms of displayed movement.
