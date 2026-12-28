@@ -1565,3 +1565,20 @@ a successful session password challenge. Only one session may use a
 registered identity. A resume token remains bound to its original name.
 Script commands use the transport slot and join sequence. Local network
 discovery sends public metadata only, over UDP port 27962.
+
+## 0.19.0 dedicated route extensions
+
+A dedicated provider announcement with ID 0xFD designates the server at
+slot zero as the ambient source. It does not create a player. All fields
+below use the existing Core byte writer and the reliable channel.
+
+| ID | Direction | Payload | Meaning |
+| --- | --- | --- | --- |
+| 0x0229 | Guest to dedicated host | u16 traffic id, u8 key owner, u32 vehicle GUID | Claim a local traffic copy. The host waits up to one second for a matching accepted driver sample. |
+| 0x0244 | Dedicated host to guest | str object name, three f32 coordinates | Hide previously destroyed scenery without playing an explosion. |
+| 0x0252 | Guest to dedicated host | Traffic car ref, optional u32 layout and two u8 counts for parts and wheels | Request full damage. The layout supplies a pristine baseline when the server has no prior damage. |
+
+The server also reuses ParkedCars, DoorApply, DoorSnapshot, CarDamage,
+CarExploded, PedDeath and PoliceChase. A guest cannot assign itself the
+route provider role. A pending handover or seat claim is scoped to the
+connection. A saved car key never identifies a returning account.

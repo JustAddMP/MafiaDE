@@ -11,8 +11,9 @@ pedestrians and enemies (a friend's game shows copies of them and makes none of 
 ## Development build 0.19.0
 
 The [dedicated server guide](standalone/README.md) covers seven UDP guests, LAN discovery,
-scripted accounts and inventory, F6 commands, shared time and weather, and the elected
-Free Ride simulation provider. Use clients built from the same source revision. These
+scripted accounts and inventory, F6 commands, hit validation and optional
+[world checkpoints](standalone/persistence.md). A server can elect a guest for
+ambient simulation or run cars, patrols and pedestrians along configured routes. Use clients built from the same source revision. These
 changes are under development and still require in-game testing.
 
 ## Pre-release 0.18.0

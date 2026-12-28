@@ -128,7 +128,7 @@ async function run(pass, priorHour) {
 }
 async function scenario(mode) {
   const env = environment(false)
-  delete env.JUSTADDMP_ACCOUNTS
+  if (mode === 'junction') delete env.JUSTADDMP_ACCOUNTS
   env.JUSTADDMP_ROUTES = routes
   if (mode !== 'junction') {
     env.JUSTADDMP_AMMO = "2"

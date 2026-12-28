@@ -83,9 +83,53 @@ patrols priority and brake for sharp bends. Contacts stop route actors.
 The server uses circular footprints and has no city geometry or retail
 physics. Cars cannot steer around a blocked lane or push player vehicles.
 Use smooth curves with enough clearance for the 2.2 m vehicle radius.
-This mode replaces the elected game, so its other streamed
-events such as door and item updates are unavailable. Player vehicles
-still supply motion samples. Only synthetic routes have been tested.
+This mode replaces the elected game. It accepts nearby door interactions,
+vehicle handovers, damage and pedestrian death reports. It cannot scan a
+player's streamed items or generate mission AI. Player vehicles still
+supply motion samples. Only synthetic routes have been tested.
+
+### Coordinated patrols and scenery
+
+Add a backup car and mark a point on a road vertex. For example, append
+these two lines to the patrol example above.
+
+    backup 6 backup_car 28 -20 0 34 -20 0 95 -20 0 95 -60 0
+    roadblock 34 -20 0
+
+A pursuit needs a primary patrol within 90 metres. A nearby backup unit
+can drive to a designated point near the projected path and brake there
+while the pursuit continues. Give it a connected path to the point.
+The backup releases when the report clears, decays or expires. Up to
+32 roadblock sites are supported. No extra vehicles are spawned.
+
+Add a line such as the following for a named destructible scene object.
+Use the name and location from the actual scene.
+
+    object barrel_1 6 4 0
+
+A reported object explosion must match a configured name, fall within
+4 metres of the recorded location and come from a player within 120 metres.
+The server remembers up to 64 objects. A returning client hides the nearby
+matching entity without replaying its explosion. These checks cannot
+independently verify what a game observed.
+
+### Combat and reconnects
+
+To limit PvP gunfire set JUSTADDMP_AMMO to an integer from 0 through
+10000 before starting with --pvp. Unset means unlimited. The budget
+covers all guns for one life. Observed shots consume rounds, including
+misses. A hit arriving ahead of its corresponding shot is charged once.
+A player receives a notice on entry, at five remaining rounds and at
+depletion. Empty budgets block further gun damage in PvP. The local
+game still manages its own ammunition and firing effects.
+
+Direct hits use the server's measured round trip to look back up to
+150 ms through the victim's recent positions. The server checks freshness,
+direction, range and firing rate. It cannot raycast through the city.
+A registered account retains health and remaining rounds when reconnecting
+to the same running server. Anonymous resumes require a held slot and a
+valid resume token. Joining as a new anonymous player begins a fresh life.
+No ammunition, health or credentials are written to world checkpoints.
 
 ## Plugins
 

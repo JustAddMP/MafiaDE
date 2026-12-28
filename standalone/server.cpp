@@ -256,6 +256,11 @@ struct Room {
         };
         return true;
     }
+    // Retain combat state for an authenticated account for this room's
+    // lifetime. Anonymous players can resume only via Core's held-slot token.
+    struct Life { int hp=100, ammo=-1; double respawn=0; bool saved=false; };
+    std::map<std::string,Life> accountsInRoom;
+    Life held[kMaxPlayers];
     int rounds=-1;
     bool LoadAmmo() {
         const auto raw=std::getenv("JUSTADDMP_AMMO");
@@ -318,15 +323,33 @@ struct Room {
             if (ok && (msg == 0x0100 || msg == 0x0400)) Update(msg == 0x0400 ? to : from);
             return ok;
         };
-        session.onPlayerJoined = [this](const PlayerInfo& p) {
+        auto joined = [this](const PlayerInfo& p, bool resume) {
             auto& guest = guests[p.id];
             guest = {};
             guest.generation = p.joinSeq;
             Refill(p.id);
-            if (session.accountPassword) guest.account = p.name;
+            Life life;
+            if (session.accountPassword) {
+                guest.account=p.name;
+                life=accountsInRoom[p.name];
+                accountsInRoom.erase(p.name);
+            } else if (resume) life=held[p.id];
+            held[p.id]={};
             guest.name = Text(p.name) && p.name.size() <= 64 ? p.name : "Guest";
             const uint8_t version[] = {1};
             session.SendTo(p.id, 0x0109, version, Reliability::Reliable);
+            if (life.saved) {
+                bool revived=!life.hp && Now()>=life.respawn;
+                guest.health=revived?100:life.hp;
+                guest.respawnAt=guest.health?0:life.respawn;
+                if (!revived) rules.SetAmmo(p.id,life.ammo);
+                rules.SetHealth(p.id,guest.health,Now());
+                rules.TakeCorrection(p.id);
+                ByteWriter w;
+                if (revived) w.U8(3);
+                else { w.U8(2); w.U8(static_cast<uint8_t>(guest.health)); }
+                session.SendTo(p.id,0x0108,w.Span(),Reliability::Reliable);
+            }
             for (PlayerId i=1; i<kMaxPlayers; ++i) {
                 ByteWriter w;
                 if (i != p.id && guests[i].generation && rules.Replay(i, w))
@@ -336,14 +359,23 @@ struct Room {
             nextClock = 0;
             guest.Emit(p.id, "playerConnect");
         };
-        session.onPlayerDropped = session.onPlayerLeft = [this](const PlayerInfo& p, const std::string&) {
+        session.onPlayerJoined=[joined](const PlayerInfo& p){joined(p,false);};
+        session.onPlayerResumed=[joined](const PlayerInfo& p){joined(p,true);};
+        auto left=[this](const PlayerInfo& p, bool temporary) {
             auto& guest = guests[p.id];
-            if (guest.generation) guest.Emit(p.id, "playerDisconnect");
+            if (!temporary) held[p.id]={};
+            if (!guest.generation) return;
+            Life life{guest.health,rules.Ammo(p.id),guest.respawnAt,true};
+            if (!guest.account.empty()) accountsInRoom[guest.account]=life;
+            else if (temporary) held[p.id]=life;
+            guest.Emit(p.id,"playerDisconnect");
             guest = {};
             interactions.Drop(p.id,Now());
             rules.Drop(p.id);
             Elect();
         };
+        session.onPlayerDropped=[left](const PlayerInfo& p,const std::string&){left(p,true);};
+        session.onPlayerLeft=[left](const PlayerInfo& p,const std::string&){left(p,false);};
     }
     void Update(PlayerId id) {
         auto& g = guests[id];

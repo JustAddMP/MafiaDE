@@ -108,7 +108,9 @@ int Junction(const std::string& address) {
 
 int Changes(const std::string& address, bool restore) {
     UdpTransport socket;
-    Session user(socket,NativeConfig("Witness"));
+    auto config=NativeConfig("Driver");
+    config.password=std::string(64,'a');
+    Session user(socket,config);
     Lobby lobby;
     lobby.Attach(user);
     bool hidden=false, empty=false, pristine=false, burning=false, exploded=false;
@@ -248,6 +250,7 @@ int Changes(const std::string& address, bool restore) {
         CHECK(user.SendToHost(doors::kMsgEvent,denied.Span(),Reliability::Reliable));
         CHECK(wait([&]{return corrected;}));
         p.flags=0;
+        p.health=81;
         p.shots=2;
         CHECK(sample(101));
         ByteWriter req;
@@ -258,6 +261,32 @@ int Changes(const std::string& address, bool restore) {
         std::puts("PASS handover before driver sample, death, lock correction, damage, scenery and ammo");
     }
     user.Leave();
+    if (!restore) {
+        auto reconnect=[&](const std::string& name,char credential,int ammo,int hp) {
+            auto cfg=NativeConfig(name);
+            cfg.password=std::string(64,credential);
+            UdpTransport next;
+            Session client(next,cfg);
+            bool sent=false, received=false, health=!hp;
+            client.On(0x0109,[&](PlayerId from,ByteReader&) {
+                if (!from) sent=client.SendToHost(world_sync::kPresence,ready,Reliability::Reliable);
+            });
+            client.On(0x0108,[&](PlayerId from,ByteReader& r) {
+                if (from) return;
+                auto op=r.U8();
+                if (op==2) health=hp && r.U8()==hp;
+                if (op==1) received=r.Str(256)=="PvP rounds left this life: "+std::to_string(ammo);
+            });
+            std::this_thread::sleep_for(std::chrono::milliseconds(80));
+            if (!client.Join(address)) return false;
+            bool ok=wait([&]{client.Poll(); return sent && received && health;});
+            client.Leave();
+            return ok;
+        };
+        CHECK(reconnect("Driver",'a',0,81));
+        CHECK(reconnect("Rival",'b',2,0));
+        std::puts("PASS authenticated rejoin retains HP and ammunition, slot replacement starts fresh");
+    }
     return 0;
 }
 
