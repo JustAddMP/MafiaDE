@@ -19,3 +19,27 @@ jobs:
       - name: Check session selection and release evidence
         shell: pwsh
         run: ./tests/run_evidence_test.ps1
+  native-tests:
+    runs-on: windows-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          submodules: true
+      - name: Compile the matching module, server and offline tests
+        run: .\build.cmd
+        env:
+          CL: /MP4
+      - name: Run game-layer unit tests
+        shell: pwsh
+        run: |
+          $cases = Get-ChildItem -LiteralPath tests -Filter '*.cpp' -File
+          if (!$cases.Count) { throw 'No game-layer test cases found' }
+          foreach ($case in $cases) {
+            $binary = Join-Path out ($case.BaseName + '.exe')
+            Write-Output "::group::$($case.BaseName)"
+            & $binary
+            if ($LASTEXITCODE) { throw "$binary failed with exit $LASTEXITCODE" }
+            Write-Output '::endgroup::'
+          }
+          Write-Output "$($cases.Count) game-layer suites passed"
