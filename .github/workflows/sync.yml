@@ -1,14 +1,16 @@
 name: Offline sync checks
-on: [push, pull_request]
+on: [push, pull_request, workflow_dispatch]
+permissions:
+  contents: read
 jobs:
   replay:
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-python@v5
+      - uses: actions/checkout@v6
+      - uses: actions/setup-python@v6
         with:
           python-version: "3.11"
-      - uses: actions/setup-node@v4
+      - uses: actions/setup-node@v6
         with:
           node-version: "24"
       - run: python -m pip install lupa
@@ -43,3 +45,38 @@ jobs:
             Write-Output '::endgroup::'
           }
           Write-Output "$($cases.Count) game-layer suites passed"
+      - uses: actions/checkout@v6
+        if: github.event_name == 'workflow_dispatch'
+        with:
+          repository: JustAddMP/server
+          ref: 5cbba9f34e7f0e7ffe0103ba1ec6f70ef94d0777
+          path: smoke/server
+      - uses: actions/checkout@v6
+        if: github.event_name == 'workflow_dispatch'
+        with:
+          repository: JustAddMP/sdk
+          ref: 1025894c21c146d3db537312c19357dd23746d20
+          path: smoke/sdk
+      - uses: actions/setup-node@v6
+        if: github.event_name == 'workflow_dispatch'
+        with:
+          node-version: 22
+      - name: Exercise the exact server binary and package the tested build
+        if: github.event_name == 'workflow_dispatch'
+        shell: pwsh
+        run: |
+          New-Item -ItemType Directory -Path smoke/mafia-de/out | Out-Null
+          Copy-Item -LiteralPath standalone -Destination smoke/mafia-de -Recurse
+          Copy-Item -LiteralPath out/MafiaServer.exe,out/probe.exe -Destination smoke/mafia-de/out
+          node smoke/mafia-de/standalone/verify.mjs
+          if ($LASTEXITCODE) { throw 'Server checks failed' }
+          $version = [regex]::Match((Get-Content src/game/game_info.cpp -Raw), '\.modVersion = "(\d+\.\d+\.\d+)"').Groups[1].Value
+          ./tools/package_release.ps1 -Version $version
+      - uses: actions/upload-artifact@v7
+        if: github.event_name == 'workflow_dispatch'
+        with:
+          name: tested-release
+          path: out/release/
+          if-no-files-found: error
+          compression-level: 0
+          retention-days: 7

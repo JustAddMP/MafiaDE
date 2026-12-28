@@ -8,7 +8,7 @@ mission cars are not doubled. Since 0.17.0 the host's game runs the whole world 
 pedestrians and enemies (a friend's game shows copies of them and makes none of its own); a friend who goes more than
 400 m from the host is counted down and brought back beside him.
 
-## Development build 0.19.0
+## 0.19.0 Free Ride preview
 
 The [dedicated server guide](standalone/README.md) covers seven UDP guests, LAN discovery,
 scripted accounts and inventory, F6 commands, hit validation and optional

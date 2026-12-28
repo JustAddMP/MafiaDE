@@ -18,6 +18,8 @@ ready player to simulate traffic, police and pedestrians. Ambient state
 rebuilds after a handover. Story co-op still needs a regular game host.
 Set JUSTADDMP_ROUTES to a route file to try server-controlled cars and
 walkers. See the guide for limitations and the file format.
+Set JUSTADDMP_STATE to a new writable file path to enable checkpoints.
+Set JUSTADDMP_AMMO to a PvP ammunition budget per life (0 through 10000).
 For optional JavaScript and TypeScript plugins, see the setup guide.
 
-https://github.com/JustAddMP/MafiaDE/tree/main/standalone
+https://github.com/JustAddMP/MafiaDE/tree/v0.19.0/standalone
