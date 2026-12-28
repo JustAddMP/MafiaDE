@@ -78,6 +78,10 @@ cl %CXXFLAGS% /Fd"%OBJ%\tests\server.pdb" /Fo"%OBJ%\tests\server.obj" "%ROOT%\st
 link %MC_LDFLAGS% /SUBSYSTEM:CONSOLE /OUT:"%OUT%\MafiaServer.exe" /PDB:"%OUT%\MafiaServer.pdb" ^
   "%OBJ%\tests\server.obj" "%OBJ%\game_logic.lib" %INFO% "%CB%\mc_core.lib" %MC_SYSLIBS% || goto :fail
 
+cl %CXXFLAGS% /Fd"%OBJ%\tests\probe.pdb" /Fo"%OBJ%\tests\probe.obj" "%ROOT%\standalone\probe.cpp" || goto :fail
+link %MC_LDFLAGS% /SUBSYSTEM:CONSOLE /OUT:"%OUT%\probe.exe" /PDB:"%OUT%\probe.pdb" ^
+  "%OBJ%\tests\probe.obj" %INFO% "%CB%\mc_core.lib" %MC_SYSLIBS% || goto :fail
+
 rem ---- our unit tests: every tests\*.cpp is one console exe (game-layer logic that needs no game) ----------------
 for %%f in ("%ROOT%\tests\*.cpp") do (
   echo [build] %%~nf.exe

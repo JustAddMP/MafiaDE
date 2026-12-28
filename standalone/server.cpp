@@ -126,6 +126,7 @@ struct Room {
                 w.U8(3);
             }
             if (!rules.SetHealth(id, static_cast<int>(hp), Now())) return;
+            rules.TakeCorrection(id);  // 0x0108 below already carries the initial assignment
             Update(id);
         } else if (verb == "outfit") {
             size_t character, outfit;
@@ -202,10 +203,20 @@ int main(int argc, char** argv) {
         return 1;
     }
     std::cout << R"({"v":1,"game":"mafia-de","port":)" << room.host.Port() << "}" << std::endl;
+    // Avoid the default Windows sleep quantum on idle polls without changing
+    // timer resolution for other applications on this machine.
+    HANDLE timer = CreateWaitableTimerExW(nullptr, nullptr, CREATE_WAITABLE_TIMER_HIGH_RESOLUTION,
+                                          TIMER_MODIFY_STATE | SYNCHRONIZE);
+    LARGE_INTEGER due{};
+    due.QuadPart = -10000;  // relative millisecond
     while (Commands(room)) {
         room.host.Poll();
         room.Flush();
-        Sleep(1);
+        if (timer && SetWaitableTimer(timer, &due, 0, nullptr, nullptr, FALSE))
+            WaitForSingleObject(timer, 20);
+        else
+            Sleep(1);
     }
+    if (timer) CloseHandle(timer);
     room.host.Stop();
 }
