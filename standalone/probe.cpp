@@ -6,6 +6,7 @@
 #include "game/world_provider.h"
 #include "game/traffic_model.h"
 #include "game/ped_model.h"
+#include "game/police_model.h"
 #include <chrono>
 #include <thread>
 #include <cstdio>
@@ -14,8 +15,77 @@ using namespace mc::game;
 
 #define CHECK(c) do { if (!(c)) { std::fprintf(stderr, "failed at line %d: %s\n", __LINE__, #c); return 1; } } while (0)
 
+// Exercise server decisions exclusively over the same UDP messages a game receives.
+int Junction(const std::string& address) {
+    UdpTransport transport;
+    Session driver(transport,NativeConfig("Intersection"));
+    Lobby lobby;
+    lobby.Attach(driver);
+    bool siren=false, stopped=false, escaped=false, passed=false, overlap=false, resumed=false;
+    float nearest=1000;
+    driver.On(traffic::kMsgStates,[&](PlayerId from, ByteReader& r) {
+        std::vector<traffic::CarState> v;
+        uint32_t t;
+        if (from || !traffic::ReadStates(r,t,v) || v.size()!=3) return;
+        auto& patrol=v[0];
+        siren |= (patrol.flags & traffic::kSiren)!=0;
+        if (patrol.pos.y<0 && std::abs(patrol.pos.x-8)<.1f) {
+            if (!stopped) nearest=std::min(nearest,patrol.pos.y+10);
+            stopped |= patrol.pos.y < -4 && std::abs(patrol.vel.y)<.1f;
+            resumed |= stopped && patrol.pos.y < -10;
+        }
+        float d=std::hypot(v[1].pos.x-v[2].pos.x,v[1].pos.y-v[2].pos.y);
+        overlap |= d<4.32f;
+        passed |= v[1].pos.x>3 && v[2].pos.y>53;
+    });
+    driver.On(ped::kMsgStates,[&](PlayerId from, ByteReader& r) {
+        std::vector<ped::PedState> v;
+        uint32_t t;
+        if (!from && ped::ReadStates(r,t,v) && v.size()==1)
+            escaped |= v[0].pos.y < -18 && (v[0].flags & ped::kPanic);
+    });
+    CHECK(driver.Join(address));
+    using Clock=std::chrono::steady_clock;
+    auto start=Clock::now(), next=start;
+    uint16_t seq=0;
+    while (Clock::now()-start<std::chrono::seconds(13) && !(passed && escaped && resumed)) {
+        driver.Poll();
+        if (lobby.InGame() && Clock::now()>=next) {
+            next=Clock::now()+std::chrono::milliseconds(50);
+            if (seq%20==0) {
+                const uint8_t ready[]={1};
+                CHECK(driver.SendToHost(world_sync::kPresence,ready,Reliability::Reliable));
+            }
+            player_wire::PlayerState p;
+            p.health=100;
+            p.flags=player_wire::kInVehicle;
+            p.model="taxi";
+            p.vehId=44;
+            p.pos[0]=p.cpos[0]=stopped?16.f:8.f;
+            p.pos[1]=p.cpos[1]=-10;
+            ByteWriter w;
+            player_wire::Write(w,p,++seq*50);
+            CHECK(driver.Broadcast(0x0100,w.Span(),Reliability::Unreliable));
+            police::WantedState wanted;
+            wanted.flags=police::kInWorld | police::kWanted | police::kHunt;
+            wanted.level=2;
+            ByteWriter report;
+            police::WriteState(report,wanted,seq);
+            CHECK(driver.Broadcast(police::kMsgState,report.Span(),Reliability::Unreliable));
+            driver.Flush();
+        }
+        std::this_thread::sleep_for(std::chrono::milliseconds(1));
+    }
+    driver.Leave();
+    std::printf("Junction: siren %d, stopped %d, gap %.2f, resumed %d, fled %d, passed %d, overlap %d\n",
+                siren,stopped,nearest,resumed,escaped,passed,overlap);
+    CHECK(siren && stopped && nearest>=4.32f && resumed && escaped && passed && !overlap);
+    return 0;
+}
+
 int main(int argc, char** argv) {
     CHECK(argc == 3 || argc == 4);
+    if (std::string_view(argv[2])=="junction") return Junction(std::string("127.0.0.1:")+argv[1]);
     const bool resumed = std::string_view(argv[2])=="4";
     const bool simulated = resumed || std::string_view(argv[2])=="3";
     CHECK((argc==4)==resumed);

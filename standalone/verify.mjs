@@ -126,6 +126,35 @@ async function run(pass, priorHour) {
     assert.equal(status, 0)
   }
 }
+async function intersection() {
+  const env = environment(false)
+  delete env.JUSTADDMP_ACCOUNTS
+  env.JUSTADDMP_ROUTES = routes
+  writeFileSync(routes, [
+    'police 9 patrol 0 10 0 8 10 0 80 10 0 80 40 0',
+    'road 8 10 0 8 -45 0 -25 -45 0',
+    'ped 2 - 0 -16 0 5 -16 0 12 -16 0 12 -80 0',
+    'walk 5 -16 0 5 -50 0 -20 -50 0',
+    'car 8 taxi -10 50 0 150 50 0 150 90 0',
+    'car 8 taxi 0 40 0 0 180 0 -50 180 0'
+  ].join('\n'))
+  const host = spawn(directory + '/MafiaServer.exe', ['--port','0'], {
+    cwd, env, windowsHide:true, stdio:['pipe','pipe','inherit'], timeout:25000
+  })
+  const closed = once(host,'close')
+  const output = createInterface({ input: host.stdout })
+  try {
+    const [line] = await Promise.race([once(output,'line'),closed.then(()=>[null])])
+    const {port} = JSON.parse(line)
+    const client = spawn(directory + '/probe.exe',[String(port),'junction'], {
+      cwd, windowsHide:true, stdio:'inherit', timeout:18000
+    })
+    assert.equal((await once(client,'close'))[0],0)
+  } finally {
+    if (host.stdin.writable) host.stdin.end('stop\n')
+    assert.equal((await closed)[0],0)
+  }
+}
 try {
   await run(1)
   await run(2)
@@ -135,6 +164,7 @@ try {
   checkRejections()
   await run(4, hour)
   assert.ok(savedHour() > hour, 'the clock must continue across restarts')
+  await intersection()
   console.log('PASS native clock and route restart, exclusive writer and invalid checkpoint handling')
 } finally {
   for (const file of [accounts, climate, routes, state, state + '.lock', database, database + '-wal', database + '-shm']) {
