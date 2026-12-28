@@ -1,8 +1,8 @@
-MafiaServer 0.19.0 - Free Ride pre-release
+MafiaServer 0.19.1 - Free Ride pre-release
 
 The server runs on 64-bit Windows without a game installation. It accepts up
-to seven matching MafiaCoop 0.19.0 clients. Offline checks passed. Gameplay
-has not been tested in the game. Back up saves before testing any client.
+to seven matching MafiaCoop 0.19.1 clients. See release notes for test coverage.
+Back up saves before testing any client.
 
 Start the server from PowerShell in this folder.
 
@@ -22,4 +22,4 @@ Set JUSTADDMP_STATE to a new writable file path to enable checkpoints.
 Set JUSTADDMP_AMMO to a PvP ammunition budget per life (0 through 10000).
 For optional JavaScript and TypeScript plugins, see the setup guide.
 
-https://github.com/JustAddMP/MafiaDE/tree/v0.19.0/standalone
+https://github.com/JustAddMP/MafiaDE/tree/v0.19.1/standalone

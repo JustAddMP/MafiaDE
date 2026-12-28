@@ -1,7 +1,7 @@
-Mafia: Definitive Edition - Co-op (MafiaCoop) 0.19.0, pre-release
+Mafia: Definitive Edition - Co-op (MafiaCoop) 0.19.1, pre-release
 ==================================================================
 
-This build has passed offline checks. It has not been tested in the game.
+Experimental build. See the release notes for test coverage and known issues.
 Back up saves and extract this zip into a fresh folder before testing.
 An automatic private session accepts no guests. Use the co-op menu to host or join.
 Set auto_host=0 in MafiaCoop.ini to disable the private session.
@@ -14,7 +14,7 @@ joining and enter the token only at the password prompt.
 
 UPDATE FROM 0.17.0: in 0.17.0, a Free Ride host who died had his real story save overwritten. 0.17.1 fixes that.
 
-Everyone in a session needs the same 0.19.0 build, including a dedicated server.
+Everyone in a session needs the same 0.19.1 build, including a dedicated server.
 
 Contents of this zip
   MafiaCoop.exe          the launcher: starts the game with co-op
