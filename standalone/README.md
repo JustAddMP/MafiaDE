@@ -24,7 +24,7 @@ port is already in use, direct address joins still work.
 Use the matching development client, join the server's IPv4 address and port
 over UDP, then select **Join Game** for Free Ride. A Steam lobby is unnecessary.
 The server checks player updates, seat ownership and hits, supplies late-join
-state, and sends corrections. From 0.19.0 the server elects one active Free
+state, and sends corrections. By default 0.19.0 elects one active Free
 Ride client to simulate traffic, police and pedestrians. This follows the
 provider's streamed area. Entities rebuild when the role moves to another
 client. The server owns time, weather and permission to heal. It accepts
@@ -36,6 +36,33 @@ to the path of a text file containing one line such as `17 0 _default_game_rainy
 The default is `12 1 _default_game`. The hour must be below 24, the flow
 between 0 and 20. Other supported presets are `_default_game_foggy` and
 `day_cycle_01`. The clock starts again from this configuration on restart.
+
+## Optional server traffic in 0.19.0
+
+Set `JUSTADDMP_ROUTES` to an absolute path before starting the native server.
+The server then advances its own cars, patrols and walkers at 60 Hz and
+sends snapshots at up to 20 Hz. A player leaving never transfers control.
+Omit the variable to restore the client election described above.
+
+Each line specifies one closed loop. Supply the kind, speed in metres per
+second, model token (a dash for pedestrians) and 3 to 128 XYZ triples.
+The final point connects back to the start. Adjacent points must be at
+least one horizontal metre apart. Use up to 16 actors with separate
+starting positions. Lines can contain # comments. This synthetic test
+layout illustrates the format. Survey game coordinates and choose valid
+vehicle models before use in a real room.
+
+    car 8 taxi 0 10 0 200 10 0 200 50 0
+    ped 2 - 0 20 0 200 20 0 200 60 0
+
+Use police in place of car for a patrol. Cars support 0.1 to 30 m/s and
+walkers 0.1 to 6 m/s. Actors brake for nearby players and other actors.
+Patrols sound sirens and speed up near wanted players. Walkers may panic.
+Use smooth, nonintersecting routes. Turns are instantaneous and blocked
+lanes can stall. The server has no city collision map, pathfinding or
+retail AI. This mode replaces the elected game, so its other streamed
+events such as door and item updates are unavailable. Player vehicles
+still supply motion samples. Only synthetic routes have been tested.
 
 ## Plugins
 
@@ -84,4 +111,4 @@ server on a temporary loopback port and connects two simulated clients. It
 checks LAN discovery, account authentication, restricted commands, weather,
 private messages, health, weapon, outfit, late-join replay, provider handover
 and conflicting driver claims. It restarts the server and verifies SQLite
-world and inventory data. It exits without starting a game.
+world and inventory data. A third run checks independent actor motion after the first guest leaves. It exits without starting a game.

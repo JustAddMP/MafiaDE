@@ -28,3 +28,7 @@ jobs:
         working-directory: mafia-de
       - run: node standalone/verify.mjs out/dedicated
         working-directory: mafia-de
+      - run: .\tools\network-check\build.cmd
+        working-directory: mafia-de
+      - run: node tools/network-check/verify.mjs
+        working-directory: mafia-de

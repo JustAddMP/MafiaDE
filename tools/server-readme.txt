@@ -13,9 +13,11 @@ trusted network. Do not expose this preview to the public Internet. Add
 --pvp to permit player damage. Press Ctrl+C to stop the direct executable.
 
 In MafiaCoop, join by IP over UDP and choose JOIN GAME for Free Ride.
-The browser uses UDP 27962. The server runs the clock and chooses one
+The browser uses UDP 27962. The server runs the clock and by default chooses one
 ready player to simulate traffic, police and pedestrians. Ambient state
 rebuilds after a handover. Story co-op still needs a regular game host.
+Set JUSTADDMP_ROUTES to a route file to try server-controlled cars and
+walkers. See the guide for limitations and the file format.
 For optional JavaScript and TypeScript plugins, see the setup guide.
 
 https://github.com/JustAddMP/MafiaDE/tree/main/standalone
