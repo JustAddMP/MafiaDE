@@ -8,6 +8,13 @@ verifies the new copy against the original files before launching either game.
 $env:MC_ONEPC_WORK = Join-Path $env:TEMP ("mafiacoop-" + [guid]::NewGuid())
 ```
 
+On a busy test PC you can optionally give each instance a separate set of
+logical CPUs. For example, on a 32-thread PC with two groups of 16, append
+`-HostMask 4294901760 -GuestMask 65535` to the start command. This sets both
+test processes to Normal priority for that run. Check the CPU layout first.
+Omit both flags to leave scheduling alone. Record the masks with any
+measurements, since contention affects frame rate and update latency.
+
 ## Two guests on an existing dedicated server
 
 Use a matching Windows development build. This check takes keyboard focus,

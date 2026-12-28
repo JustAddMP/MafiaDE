@@ -7,7 +7,15 @@
 # then.
 # -Dedicated: two guests on an existing loopback MafiaServer. Keep host/guest as helper tags.
 param([string]$NetSim = "latency=8,jitter=2,loss=0,dup=0", [string]$Chapter = "",
-      [switch]$Dedicated, [ValidateRange(1,65535)][int]$Port = 27960)
+      [switch]$Dedicated, [ValidateRange(1,65535)][int]$Port = 27960,
+      [long]$HostMask = 0, [long]$GuestMask = 0)
+if ($HostMask -or $GuestMask) {
+  $available = (Get-Process -Id $PID).ProcessorAffinity.ToInt64()
+  if ($HostMask -le 0 -or $GuestMask -le 0 -or ($HostMask -band $GuestMask) -or
+      (($HostMask -bor $GuestMask) -band (-bnot $available))) {
+    throw "Choose two positive, disjoint CPU masks within this shell's processor affinity."
+  }
+}
 if ($Dedicated) {
   if ($Chapter) { throw "Dedicated rooms only support Free Ride." }
   if (-not $PSBoundParameters.ContainsKey("NetSim")) { $NetSim = "off" }
@@ -75,6 +83,17 @@ function Launch([string]$role) {
 }
 function WaitWindow([int]$i) {
   for ($k = 0; $k -lt 120; $k++) { $h = GameWindow $i; if ($h -ne [IntPtr]::Zero) { break }; Start-Sleep -Milliseconds 250 }
+  if ($HostMask) {
+    $game = @(Games)[$i]
+    if (!$game -or $h -eq [IntPtr]::Zero -or [OnePc]::Find([uint32]$game.Id) -ne $h) {
+      throw "No matching game window for affinity settings. Stop and restore the backup."
+    }
+    $mask = @($HostMask,$GuestMask)[$i]
+    $game.ProcessorAffinity = [IntPtr]$mask
+    $game.PriorityClass = 'Normal'
+    $game.Refresh()
+    Say "game $i scheduling: $($game.PriorityClass), affinity $($game.ProcessorAffinity)"
+  }
   if ($Dedicated -and $h -eq [IntPtr]::Zero) { throw "No window for client $i. Stop and restore the backup." }
   $r = Rect $h; Say "game $i window first seen at $($r.L),$($r.T)-$($r.R),$($r.B)"
   Start-Sleep 3; Say (Fit $i)
