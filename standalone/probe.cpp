@@ -11,7 +11,8 @@ using namespace mc::game;
 #define CHECK(c) do { if (!(c)) { std::fprintf(stderr, "failed at line %d: %s\n", __LINE__, #c); return 1; } } while (0)
 
 int main(int argc, char** argv) {
-    CHECK(argc == 2);
+    CHECK(argc == 3);
+    const auto expected = std::string("Welcome Driver ") + argv[2] + " " + argv[2];
     const std::string address = std::string("127.0.0.1:") + argv[1];
     UdpTransport first, second;
     auto driver = NativeConfig("Driver"), rival = NativeConfig("Rival");
@@ -32,7 +33,7 @@ int main(int argc, char** argv) {
     a.On(0x0108, [&](PlayerId from, ByteReader& r) {
         if (!dedicated || from != kHostPlayer) return;
         switch (r.U8()) {
-        case 1: message = r.Str(256) == "Welcome Driver" && r.AtEnd(); break;
+        case 1: message = r.Str(256) == expected && r.AtEnd(); break;
         case 2: health = r.U8() == 90 && r.AtEnd(); break;
         case 5: weapon = r.Str(32) == "rev_alf_a_v1" && r.AtEnd(); break;
         case 4: outfit = r.Str(64) == "tommy_suit" && r.AtEnd(); break;
@@ -56,6 +57,10 @@ int main(int argc, char** argv) {
         return ok();
     };
     CHECK(a.Join(address));
+    CHECK(until([&] { return dedicated; }));
+    ByteWriter request;
+    request.Str("/check");
+    CHECK(a.SendToHost(0x010C, request.Span(), Reliability::Reliable));
     CHECK(until([&] { return dedicated && message && health && outfit && weapon && lobby.InGame(); }));
     CHECK(lobby.GameMode() == 0 && a.LocalId() == 1);
     const uint8_t ready[] = {1};
