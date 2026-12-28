@@ -1,0 +1,30 @@
+name: Native server integration
+on: [push, pull_request]
+permissions:
+  contents: read
+jobs:
+  native:
+    runs-on: windows-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          path: mafia-de
+          submodules: true
+      - uses: actions/checkout@v6
+        with:
+          repository: JustAddMP/server
+          ref: 59ea68b5ea63a70029ff483779544d9bc82359d7
+          path: server
+      - uses: actions/checkout@v6
+        with:
+          repository: JustAddMP/sdk
+          ref: b2d51306aa953cf4a2bce1eb35373ff78bb9bc91
+          path: sdk
+      - uses: actions/setup-node@v6
+        with:
+          node-version: 22
+      - run: .\standalone\build.cmd
+        working-directory: mafia-de
+      - run: node standalone/verify.mjs out/dedicated
+        working-directory: mafia-de

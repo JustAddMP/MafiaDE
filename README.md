@@ -1,7 +1,7 @@
 # Mafia: Definitive Edition — Co-op
 
-**Status: in development, playable but not optimal.** A from-scratch co-op mod: one small DLL, no separate
-server, Steam invites. Players see each other walking, running, armed and driving, can shoot, punch and run each
+**In development.** Embedded co-op uses a game host and supports Steam invites.
+Players see each other walking, running, armed and driving, can shoot, punch and run each
 other over, and each picks the character he plays as. Weather, time and the story follow the host (chapter,
 checkpoint, objectives, cutscenes); mission NPCs are kept in step with the host's (deaths, your hits on them) and
 mission cars are not doubled. Since 0.17.0 the host's game runs the whole world for everyone: traffic, police,
@@ -9,6 +9,10 @@ pedestrians and enemies (a friend's game shows copies of them and makes none of 
 400 m from the host is counted down and brought back beside him.
 
 ## Development build 0.18.0
+
+[Native Free Ride server](standalone/README.md) supports three UDP guests and optional
+JavaScript or TypeScript plugins. The server runs without a game installation.
+Story, mission AI and shared ambient simulation still require a game host.
 
 Starting MafiaCoop opens a private server inside the game process. It accepts no guests, advertises no Steam
 lobby and keeps solo saves and profile progression enabled. Use **CO-OP** to host for friends or join a game.
