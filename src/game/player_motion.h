@@ -46,10 +46,12 @@ struct RestTuning {
 };
 
 // ---- the stream -----------------------------------------------------------------------------------------------------
+net::playout::PlayoutTuning PlayerPlayout(double startDelay = 0.025);
+
 class PlayerTrack {
 public:
     static constexpr uint32_t kFoot = 0, kCar = 1;
-    explicit PlayerTrack(const net::playout::PlayoutTuning& p = {});
+    explicit PlayerTrack(const net::playout::PlayoutTuning& p = PlayerPlayout());
     void Reset();
     // once per received state: its sample time (sender clock, s) and local arrival time
     void Observe(double senderTime, double localTime);

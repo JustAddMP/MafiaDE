@@ -67,13 +67,6 @@ double InterpDelay() {
     static const double v = std::clamp(core::Config::Get().GetInt("net_interp_ms", 25), 0, 500) / 1000.0;
     return v;
 }
-net::playout::PlayoutTuning PlayoutTuning() {
-    net::playout::PlayoutTuning t;
-    t.startDelay = InterpDelay();
-    t.margin = 0.002;
-    t.lowerRate = 0.06;
-    return t;
-}
 // Interpolation (Hermite through the states with their velocities), extrapolation (250 ms, then held) and the "now"
 // lead: core's replica layer through game/player_motion.h PlayerTrack, one PlayoutClock plus a body track and a car
 // track per remote player. The full states are kept here as well: their discrete fields come from the nearer state of
@@ -102,7 +95,7 @@ struct Remote {
     bool haveOffset = false;
     // his stream: the playout clock (how far in the past his states are shown, adaptive) and the tracks of his body and
     // of the car he drives (game/player_motion.h)
-    pmotion::PlayerTrack track{PlayoutTuning()};
+    pmotion::PlayerTrack track{pmotion::PlayerPlayout(InterpDelay())};
     double lastRecv = 0;
     uint32_t recvCount = 0, profiled = 0;
     double queueMs = 0, ageMs = -1;
@@ -208,6 +201,7 @@ net::Session* _session = nullptr;
 std::set<std::pair<net::PlayerId, uint32_t>> _seenPlayers;
 bool _enterWasDown = false;
 snapshot::Pacer _pacer;
+snapshot::IdleGate _idleGate;
 uint32_t _sent = 0;
 bool _haveActSeq = false;  // the action counter of the last state sent (player_actions.h), for the log
 uint8_t _lastActSeq = 0;
@@ -1883,6 +1877,7 @@ void PlayerSync::Install() {
 void PlayerSync::Attach(net::Session& session) {
     _session = &session;
     _pacer = {};
+    _idleGate = {};
     _rules = {};
     session.authorizeApp = [](uint16_t msg, net::PlayerId from, net::PlayerId target,
                               std::span<const uint8_t> data, net::Reliability rel) {
@@ -2126,7 +2121,8 @@ void PlayerSync::Tick(float, bool enterDown, bool aimDown) {
         }
         const auto& v = sh.local;
         const uint64_t edge = uint64_t(v.flags) | (uint64_t(v.mode) << 8) | (uint64_t(v.shots) << 16) |
-                              (uint64_t(v.seat) << 24) | (uint64_t(v.act.seq) << 32);
+                              (uint64_t(v.seat) << 24) | (uint64_t(v.act.seq) << 32) |
+                              (uint64_t(v.health) << 40) | (uint64_t(v.signals) << 48) | (uint64_t(v.pose.bits) << 56);
         if (active && sh.localValid && Now() - sh.localAt < 1.0 && _pacer.Ready(sh.localAt, SendInterval(), edge)) {
             local = sh.local;
             sampleAt = sh.localAt;
@@ -2139,13 +2135,17 @@ void PlayerSync::Tick(float, bool enterDown, bool aimDown) {
         // stamped with the moment it was sampled (not sent): the receiver's timeline is the player's, without our
         // sample -> send wait in it
         Write(w, local, sentMs);
-        const double waitMs = (Now() - sampleAt) * 1000;
-        _session->Broadcast(kMsgPlayerState, w.Span(), net::Reliability::Unreliable);
-        _session->Flush();
-        if (core::trace::IsOpen())
-            core::trace::Line("TX", "sT=%u %s wait=%.2f bytes=%zu", sentMs, TraceFields(local).c_str(),
-                              waitMs, w.Size());
-        if (++_sent == 1) MC_LOG_INFO("sync: sending local state (%zu bytes)", w.Size());
+        const bool idle = !local.flags && !local.mode && !local.pose.bits &&
+            std::hypot(local.vel[0], local.vel[1], local.vel[2]) < 0.05f;
+        if (_idleGate.Send(w.Span(), sampleAt, idle)) {
+            const double waitMs = (Now() - sampleAt) * 1000;
+            _session->Broadcast(kMsgPlayerState, w.Span(), net::Reliability::Unreliable);
+            _session->Flush();
+            if (core::trace::IsOpen())
+                core::trace::Line("TX", "sT=%u %s wait=%.2f bytes=%zu", sentMs, TraceFields(local).c_str(),
+                                  waitMs, w.Size());
+            if (++_sent == 1) MC_LOG_INFO("sync: sending local state (%zu bytes)", w.Size());
+        }
     }
     for (const std::string& line : parked) {
         net::ByteWriter pw(96);

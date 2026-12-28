@@ -24,6 +24,16 @@ motion::LocomotionTuning FootTuning() {
 }
 
 // ---- PlayerTrack ----------------------------------------------------------------------------------------------------
+net::playout::PlayoutTuning PlayerPlayout(double startDelay) {
+    net::playout::PlayoutTuning t;
+    t.startDelay = startDelay;
+    t.margin = 0.002;
+    t.lowerRate = 0.06;
+    t.recentSamples = 24;
+    t.maxInterval = 0.12;  // exclude the 125 ms idle heartbeat from the active cadence
+    return t;
+}
+
 namespace {
 net::replica::StreamTuning StreamFor(const net::playout::PlayoutTuning& p) {
     net::replica::StreamTuning t;
@@ -78,13 +88,31 @@ void PlayerTrack::SetOneWay(double s) { oneWay_ = std::clamp(s, 0.0, 0.15); }
 double PlayerTrack::Lead() const { return std::max(0.0, stream_.Delay()) + oneWay_; }
 
 namespace {
-// Integrate a short stretch of measured acceleration including lateral turns.
-// Work from the samples bracketing the render time, never a future car or step.
+// A delayed interpolation pair can still be moving away from a confirmed
+// stop or reversal. Re-anchor short, continuous corrections on the newest
+// observation and predict only the remaining distance to the present.
+bool ChangedDirection(const replica::Out& shown, const replica::Sample& latest, double rt, double lead) {
+    if (latest.t <= rt || latest.t > rt + lead || latest.t - rt > 0.12) return false;
+    const float before = Len2(shown.vel.x, shown.vel.y);
+    const float after = Len2(latest.vel.x, latest.vel.y);
+    const float dot = shown.vel.x * latest.vel.x + shown.vel.y * latest.vel.y;
+    if (std::max(before, after) < 0.8f || (std::min(before, after) > 0.20f && dot >= 0)) return false;
+    return std::abs(latest.pos.z - shown.pos.z) < 0.6f &&
+           Len2(latest.pos.x - shown.pos.x, latest.pos.y - shown.pos.y) <= 2.0f;
+}
+
 replica::Out Predict(const replica::SnapshotTrack* tr, double rt, double lead, float limit) {
     if (!tr) return {};
     auto o = tr->Present(rt, lead);
-    if (!o.valid || o.held || o.teleport || tr->Size() < 2 || o.starved > 0.05 ||
-        Len2(o.vel.x, o.vel.y) < 0.5f || Len2(o.vel.x, o.vel.y) * lead >= 3.9) return o;
+    if (!o.valid || o.held || o.teleport || tr->Size() < 2 || o.starved > 0.05) return o;
+    const auto& latest = tr->Newest();
+    if (ChangedDirection(o, latest, rt, lead)) {
+        const auto recent = tr->Present(latest.t, std::min(0.1, rt + lead - latest.t));
+        const float discrepancy = Len2(recent.pos.x - o.pos.x, recent.pos.y - o.pos.y);
+        if (discrepancy >= 0.10f && discrepancy <= 2.0f && std::abs(recent.pos.z - o.pos.z) < 0.6f) return recent;
+    }
+    // Integrate a short stretch of measured acceleration including lateral turns.
+    if (Len2(o.vel.x, o.vel.y) < 0.5f || Len2(o.vel.x, o.vel.y) * lead >= 3.9) return o;
     size_t i = tr->Size() - 1;
     while (i && tr->Get(i).t > o.toT) --i;
     if (!i) return o;

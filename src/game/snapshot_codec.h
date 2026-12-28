@@ -1,7 +1,10 @@
 #pragma once
 
+#include <algorithm>
 #include <cmath>
 #include <cstdint>
+#include <span>
+#include <vector>
 #include "net/wire.h"
 
 namespace mc::game::snapshot {
@@ -30,6 +33,33 @@ struct Pacer {
         previous = edge;
         last = t;
         due = (urgent || due < 0 || t >= due + interval ? t : due) + interval;
+        return true;
+    }
+};
+
+// Compare the quantized payload excluding the five-byte version and stamp.
+// Repeat a changed idle state twice to cover isolated datagram loss, then
+// heartbeat. Moving/occupied states and any changed wire field bypass the gate.
+class IdleGate {
+    std::vector<uint8_t> previous_;
+    unsigned repeats_ = 0;
+    double last_ = -1;
+public:
+    bool Send(std::span<const uint8_t> frame, double now, bool idle) {
+        if (!idle || frame.size() <= 5) {
+            previous_.clear();
+            return true;
+        }
+        const auto payload = frame.subspan(5);
+        if (!std::equal(payload.begin(), payload.end(), previous_.begin(), previous_.end())) {
+            previous_.assign(payload.begin(), payload.end());
+            repeats_ = 2;
+        } else if (repeats_) {
+            --repeats_;
+        } else if (now >= last_ && now - last_ < 0.125) {
+            return false;
+        }
+        last_ = now;
         return true;
     }
 };

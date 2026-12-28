@@ -29,6 +29,7 @@
 #include "data/foot_mixed.h"
 #include "data/foot_sprint.h"
 #include "game/player_motion.h"
+#include "game/player_state.h"
 
 using namespace mc::game::pmotion;
 using mc::net::motion::Gait;
@@ -620,6 +621,54 @@ void TestRest() {
 }
 
 // ---- PlayerTrack ------------------------------------------------------------------------------------------------
+void TestIdleGate() {
+    mc::game::snapshot::IdleGate gate;
+    mc::game::player_wire::PlayerState state;
+    state.health = 100;
+    unsigned original = 0, sent = 0;
+    int last = -1, maxGap = 0;
+    for (int i = 0; i < 1200; ++i) {
+        mc::net::ByteWriter w;
+        mc::game::player_wire::Write(w, state, i * 1000 / 120);
+        original += static_cast<unsigned>(w.Size());
+        if (gate.Send(w.Span(), i / 120.0, true)) {
+            sent += static_cast<unsigned>(w.Size());
+            maxGap = std::max(maxGap, i - last);
+            last = i;
+        }
+    }
+    Check(sent < original / 10 && maxGap <= 16, "stationary player saves >90% payload at 120 Hz, heartbeat maintained",
+          Fmt("%.0f of %.0f bytes in ten seconds", sent, original));
+    state.health = 90;
+    mc::net::ByteWriter w;
+    mc::game::player_wire::Write(w, state, 10000);
+    Check(gate.Send(w.Span(), 10.0, true) && gate.Send(w.Span(), 10.01, true) &&
+          gate.Send(w.Span(), 10.02, true) && !gate.Send(w.Span(), 10.03, true) &&
+          gate.Send(w.Span(), 10.04, false), "changed state and two repeats bypass idle suppression, movement resumes immediately");
+}
+
+void TestDirectionChange() {
+    for (const float speed : {0.0f, -5.0f}) {
+        PlayerTrack tr;
+        tr.SetOneWay(0.05);
+        const float q[4] = {0, 0, 0, 1};
+        for (int i = 0; i <= 60; ++i) {
+            const double t = i / 60.0;
+            tr.Observe(t, t + 0.05);
+            const Vec3 p{static_cast<float>(t * 5), 0, 0}, v{i == 60 ? speed : 5.0f, 0, 0};
+            tr.PushFoot(t, p, v);
+            tr.PushCar(t, 1, p, v, q);
+            tr.Update(t + 0.05);
+        }
+        const double expected = 5 + speed * 0.05;
+        for (const auto& o : {tr.Foot(1.05), tr.Car(1.05)}) {
+            Check(o.valid && std::abs(o.pos.x - expected) < 0.001 && o.vel.x == speed,
+                  "fresh stop/reversal replaces stale forward projection",
+                  Fmt("%.3f m error vs %.3f m with old velocity", std::abs(o.pos.x - expected), 5.25 - expected));
+        }
+    }
+}
+
 void TestAcceleration() {
     PlayerTrack tr;
     tr.SetOneWay(0.05);
@@ -975,6 +1024,8 @@ void TestCarCrash() {
 
 
 int main() {
+    TestIdleGate();
+    TestDirectionChange();
     TestAcceleration();
     TestTrack();
     TestRest();
